@@ -410,6 +410,9 @@ Uint8List stripFakeHeader(Uint8List d) {
   return d;
 }
 
+/// IV of a piece when the playlist gives none: its sequence number.
+Uint8List ivFromSequence(int seq) => _ivFromSequence(seq);
+
 Uint8List _ivFromSequence(int seq) {
   final iv = Uint8List(16);
   var s = seq;

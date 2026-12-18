@@ -1,12 +1,17 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../engine/hls.dart';
 import '../engine/http_util.dart';
+import '../engine/video_size.dart';
 
 /// What a quick look at a found video tells: quality, size, subtitles.
 class MediaInfo {
   /// "1080p" for the best quality of an HLS video.
   String? resolution;
+
+  /// Exact picture size when it could be read (1920×1080).
+  VideoSize? picture;
 
   /// Bytes, -1 when unknown.
   int size = -1;
@@ -40,6 +45,12 @@ Future<MediaInfo> inspectMedia(
   if (!hls) {
     final p = await probe(client, url, headers);
     info.size = p.total;
+    final path = Uri.parse(url).path.toLowerCase();
+    // Sound files have no picture.
+    if (!RegExp(r'\.(mp3|m4a|aac|ogg|oga|opus|flac|wav)$').hasMatch(path)) {
+      info.picture = await fileVideoSize(client, Uri.parse(url), headers, p.total);
+    }
+    info.resolution = info.picture?.label;
     return info;
   }
   final pl = await loadPlaylist(client, url, headers);
@@ -59,6 +70,10 @@ Future<MediaInfo> inspectMedia(
       info.seconds = media.duration;
       info.size = estimateHlsSize(best, media.duration);
       info.approx = true;
+      if (info.resolution == null) {
+        info.picture = await hlsVideoSize(client, media, headers);
+        info.resolution = info.picture?.label;
+      }
     }
     return info;
   }
@@ -70,7 +85,52 @@ Future<MediaInfo> inspectMedia(
   }
   info.size = await estimateMediaSize(client, media, headers);
   info.approx = true;
+  info.picture = await hlsVideoSize(client, media, headers);
+  info.resolution = info.picture?.label;
   return info;
+}
+
+/// A video file: the size is in the moov box (MP4) or the Tracks (WebM),
+/// at the start or, for some MP4 files, at the end.
+Future<VideoSize?> fileVideoSize(HttpClient client, Uri uri, Map<String, String> headers, int total) async {
+  try {
+    final head = await fetchBytes(client, uri, headers, offset: 0, length: 256 * 1024);
+    final v = videoSizeOf(head);
+    if (v != null || total <= head.length) return v;
+    final n = total < 1024 * 1024 ? total : 1024 * 1024;
+    return mp4VideoSize(await fetchBytes(client, uri, headers, offset: total - n, length: n));
+  } catch (_) {
+    return null;
+  }
+}
+
+/// A stream: the init piece (fMP4) or the start of the first piece (TS).
+Future<VideoSize?> hlsVideoSize(HttpClient client, HlsMedia media, Map<String, String> headers) async {
+  try {
+    if (media.initUri != null) {
+      final init = await fetchBytes(client, media.initUri!, headers,
+          offset: media.initOffset, length: media.initLength);
+      return mp4VideoSize(init);
+    }
+    if (media.segments.isEmpty) return null;
+    final s = media.segments.first;
+    final key = s.key;
+    Uint8List data;
+    if (key != null && key.method == 'AES-128' && key.uri != null) {
+      // Encrypted: the whole piece is needed to decrypt it.
+      data = await fetchBytes(client, s.uri, headers, offset: s.byteOffset, length: s.byteLength);
+      final k = await fetchBytes(client, key.uri!, headers);
+      data = decryptAes128(data, k, key.iv ?? ivFromSequence(s.sequence));
+    } else if (key != null && key.method != 'NONE') {
+      return null;
+    } else {
+      final len = s.byteLength == null || s.byteLength! > 256 * 1024 ? 256 * 1024 : s.byteLength!;
+      data = await fetchBytes(client, s.uri, headers, offset: s.byteOffset ?? 0, length: len);
+    }
+    return videoSizeOf(stripFakeHeader(data));
+  } catch (_) {
+    return null;
+  }
 }
 
 /// A media playlist has no bit rate: measure the first piece and multiply.

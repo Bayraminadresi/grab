@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/hls.dart';
 import '../engine/http_util.dart';
+import '../engine/video_size.dart';
 import '../main.dart';
 import '../services/media_inspector.dart';
 import '../strings.dart';
@@ -50,6 +51,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
   HlsMedia? _media; // when the link is already a media playlist
   double _seconds = 0; // length of a master playlist's video, for sizes
   int _mediaSize = -1; // estimated size of a media playlist
+  VideoSize? _picture; // read from the video's own bytes
   bool _busy = false;
   int _check = 0;
 
@@ -138,6 +140,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
           _stage = _Stage.hls;
           _seconds = 0;
           _mediaSize = -1;
+          _picture = null;
           if (pl.isMaster) {
             _variants = pl.variants;
             _variant = pl.variants.isEmpty ? null : pl.variants.first;
@@ -158,7 +161,14 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
         setState(() {
           _info = info;
           _stage = _Stage.file;
+          _picture = null;
         });
+        final name = info!.fileName.toLowerCase();
+        if (RegExp(r'\.(mp4|m4v|mov|webm|mkv|ts|3gp)$').hasMatch(name)) {
+          unawaited(fileVideoSize(manager.client, uri, widget.headers, info.total).then((v) {
+            if (id == _check && mounted && v != null) setState(() => _picture = v);
+          }));
+        }
       }
     } catch (e) {
       if (id != _check || !mounted) return;
@@ -230,6 +240,9 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
       } else {
         final size = await estimateMediaSize(manager.client, pl.media!, widget.headers);
         if (id == _check && mounted) setState(() => _mediaSize = size);
+        if (pl.media!.isSubtitle) return;
+        final v = await hlsVideoSize(manager.client, pl.media!, widget.headers);
+        if (id == _check && mounted && v != null) setState(() => _picture = v);
       }
     } catch (_) {}
   }
@@ -291,6 +304,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
             ],
             if (_stage == _Stage.file) ...[
               Text('${S.size}: ${_info!.total > 0 ? formatBytes(_info!.total) : S.unknown}', style: muted),
+              if (_picture != null) Text(S.resolution(_picture!.label, '$_picture'), style: muted),
               const SizedBox(height: 4),
               Row(children: [
                 Icon(_info!.ranges ? Icons.check_circle_outline : Icons.info_outline, size: 18,
@@ -305,6 +319,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
                 const SizedBox(height: 4),
                 Text(S.duration(formatDuration(_media!.duration.round())), style: muted),
                 if (_mediaSize > 0) Text('${S.size}: ~${formatBytes(_mediaSize)}', style: muted),
+                if (_picture != null) Text(S.resolution(_picture!.label, '$_picture'), style: muted),
               ],
               if (_variants.isNotEmpty) ...[
                 const SizedBox(height: 12),
