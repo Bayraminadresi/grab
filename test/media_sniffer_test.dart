@@ -1,4 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'dart:typed_data';
+
+import 'package:grab/engine/hls.dart';
 import 'package:grab/services/media_sniffer.dart';
 
 void main() {
@@ -14,8 +17,8 @@ void main() {
   test('whole files', () {
     expect(c('https://cdn.test/v/film.mp4')!.isHls, isFalse);
     expect(c('https://cdn.test/v/film.mp4?sig=1'), isNotNull);
-    expect(c('https://cdn.test/v/film.mp4/chunk'), isNotNull);
-    expect(c('https://cdn.test/get?id=4&mime=video%2Fmp4'), isNotNull);
+    expect(c('https://cdn.test/v/film.mp4/chunk')!.guessed, isTrue);
+    expect(c('https://cdn.test/get?id=4&mime=video%2Fmp4')!.guessed, isTrue);
   });
 
   test('a player asking for bytes=0- is media even without an extension', () {
@@ -42,5 +45,36 @@ void main() {
     expect(h['Cookie'], 'a=1');
     final h2 = downloadHeaders(c('https://cdn.test/a.m3u8')!);
     expect(h2['Referer'], page);
+  });
+
+  test('thumbnails of a video are not the video', () {
+    expect(c('https://cdn.test/thumb/film.mp4/thumb-1000.jpg'), isNull);
+    expect(c('https://cdn.test/hls/film.mp4/poster.webp'), isNull);
+    expect(c('https://cdn.test/img/cover.jpg?mime=video'), isNull);
+    expect(c('https://cdn.test/img/cover.png', {'Range': 'bytes=0-'}), isNull);
+  });
+
+  test('first bytes tell what a file really is', () {
+    expect(sniffBytes('#EXTM3U\n#EXT-X-VERSION:3'.codeUnits), ContentKind.hls);
+    expect(sniffBytes([0xEF, 0xBB, 0xBF, ...'#EXTM3U'.codeUnits]), ContentKind.hls);
+    expect(sniffBytes([0, 0, 0, 0x20, ...'ftypisom'.codeUnits]), ContentKind.media);
+    expect(sniffBytes([0x1A, 0x45, 0xDF, 0xA3, 1]), ContentKind.media);
+    expect(sniffBytes([0xFF, 0xD8, 0xFF, 0xE0]), ContentKind.image);
+    expect(sniffBytes([0x89, 0x50, 0x4E, 0x47, 0x0D]), ContentKind.image);
+    expect(sniffBytes([0, 0, 0, 0x1C, ...'ftypavif'.codeUnits]), ContentKind.image);
+    expect(sniffBytes('<html>'.codeUnits), ContentKind.other);
+  });
+
+  test('a fake PNG header in front of a TS piece is removed', () {
+    final ts = Uint8List(188 * 4);
+    for (var i = 0; i < 4; i++) {
+      ts[i * 188] = 0x47;
+      ts[i * 188 + 1] = i;
+    }
+    final fake = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, ...ts]);
+    expect(stripFakeHeader(fake), ts);
+    expect(stripFakeHeader(ts), ts);
+    final other = Uint8List.fromList([1, 2, 3, 4]);
+    expect(stripFakeHeader(other), other);
   });
 }

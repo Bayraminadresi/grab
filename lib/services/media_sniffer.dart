@@ -31,8 +31,21 @@ class FoundMedia {
   /// Request headers the player sent (Referer, Origin, …).
   final Map<String, String> headers;
 
-  /// Found only by its Range header; the type is checked when adding.
+  /// Not sure from the URL alone: its first bytes are checked before it is
+  /// shown.
   final bool guessed;
+
+  /// Title of the page, a better name than "index.m3u8".
+  String? title;
+
+  /// What to show in the list.
+  String get displayName {
+    final l = label;
+    final hasExt = RegExp(r'\.[A-Za-z0-9]{2,4}$').hasMatch(l);
+    final t = title?.trim();
+    if (t != null && t.isNotEmpty && (isHls || !hasExt || l.length > 60)) return t;
+    return l;
+  }
 
   String get label {
     final u = Uri.tryParse(url);
@@ -88,15 +101,21 @@ FoundMedia? classifyRequest(
     return FoundMedia(url: url, pageUrl: pageUrl, isHls: true, headers: headers);
   }
   if (_pieceExt.contains(ext)) return null;
+  // Images, scripts and fonts are never the video, even when their path
+  // contains ".mp4/" (thumbnails like /video.mp4/thumb-1000.jpg).
+  if (_notMediaExt.contains(ext)) return null;
   // Ranged chunks of one file in the query (Facebook, Instagram): skip.
   if (u.queryParameters.containsKey('bytestart') || u.queryParameters.containsKey('range')) {
     return null;
   }
-  if (_mediaExt.contains(ext) || RegExp(r'\.(mp4|webm|m4v|mkv|mov|mp3|m4a)/').hasMatch(path)) {
+  if (_mediaExt.contains(ext)) {
     return FoundMedia(url: url, pageUrl: pageUrl, isHls: false, headers: headers);
   }
-  if (query.contains('mime=video') || query.contains('mime=audio')) {
-    return FoundMedia(url: url, pageUrl: pageUrl, isHls: false, headers: headers);
+  // Less certain: checked by its first bytes before it is shown.
+  if (RegExp(r'\.(mp4|webm|m4v|mkv|mov|mp3|m4a)/').hasMatch(path) ||
+      query.contains('mime=video') ||
+      query.contains('mime=audio')) {
+    return FoundMedia(url: url, pageUrl: pageUrl, isHls: false, headers: headers, guessed: true);
   }
   // <video>/<audio> requests ask for "bytes=0-" first.
   final range = _header(headers, 'range');
@@ -104,6 +123,44 @@ FoundMedia? classifyRequest(
     return FoundMedia(url: url, pageUrl: pageUrl, isHls: false, headers: headers, guessed: true);
   }
   return null;
+}
+
+enum ContentKind { hls, media, image, other }
+
+/// What a file really is, from its first bytes ("magic numbers"). URLs and
+/// even Content-Type headers lie; the bytes do not.
+ContentKind sniffBytes(List<int> b) {
+  bool at(int o, List<int> sig) {
+    if (b.length < o + sig.length) return false;
+    for (var i = 0; i < sig.length; i++) {
+      if (b[o + i] != sig[i]) return false;
+    }
+    return true;
+  }
+
+  bool ascii(int o, String t) => at(o, t.codeUnits);
+  var start = 0;
+  if (at(0, [0xEF, 0xBB, 0xBF])) start = 3; // UTF-8 BOM
+  if (ascii(start, '#EXTM3U')) return ContentKind.hls;
+  if (at(0, [0xFF, 0xD8, 0xFF]) ||
+      at(0, [0x89, 0x50, 0x4E, 0x47]) ||
+      ascii(0, 'GIF8') ||
+      (ascii(0, 'RIFF') && ascii(8, 'WEBP')) ||
+      ascii(4, 'ftypavif') ||
+      ascii(4, 'ftypheic')) {
+    return ContentKind.image;
+  }
+  if (ascii(4, 'ftyp') || ascii(4, 'moov') || ascii(4, 'moof') || ascii(4, 'styp') ||
+      at(0, [0x1A, 0x45, 0xDF, 0xA3]) || // WebM / MKV
+      (b.isNotEmpty && b[0] == 0x47 && (b.length < 189 || b[188] == 0x47)) || // MPEG-TS
+      ascii(0, 'ID3') ||
+      (b.length > 1 && b[0] == 0xFF && (b[1] & 0xE0) == 0xE0) || // MP3/AAC
+      ascii(0, 'OggS') ||
+      ascii(0, 'fLaC') ||
+      (ascii(0, 'RIFF') && (ascii(8, 'WAVE') || ascii(8, 'AVI ')))) {
+    return ContentKind.media;
+  }
+  return ContentKind.other;
 }
 
 String? _header(Map<String, String> h, String name) {

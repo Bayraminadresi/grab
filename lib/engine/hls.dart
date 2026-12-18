@@ -330,6 +330,24 @@ Uint8List decryptAes128(Uint8List data, Uint8List key, Uint8List iv) {
   return cipher.process(data);
 }
 
+/// Some sites hide video pieces as pictures: a small PNG/JPEG header, then
+/// the real MPEG-TS data. TS packets are 188 bytes and each starts with 0x47,
+/// so find the first place where three packets line up and cut before it.
+Uint8List stripFakeHeader(Uint8List d) {
+  bool tsAt(int o) =>
+      o + 376 < d.length && d[o] == 0x47 && d[o + 188] == 0x47 && d[o + 376] == 0x47;
+  if (d.isEmpty || tsAt(0)) return d;
+  final looksImage = (d.length > 3 && d[0] == 0x89 && d[1] == 0x50) ||
+      (d.length > 2 && d[0] == 0xFF && d[1] == 0xD8) ||
+      (d.length > 3 && d[0] == 0x47 && d[1] == 0x49 && d[2] == 0x46); // GIF
+  if (!looksImage) return d;
+  final limit = min(d.length - 377, 64 * 1024);
+  for (var o = 1; o < limit; o++) {
+    if (tsAt(o)) return Uint8List.sublistView(d, o);
+  }
+  return d;
+}
+
 Uint8List _ivFromSequence(int seq) {
   final iv = Uint8List(16);
   var s = seq;
@@ -510,6 +528,7 @@ class HlsDownloader {
           }
           data = decryptAes128(data, k, key.iv ?? _ivFromSequence(s.sequence));
         }
+        data = stripFakeHeader(data);
         task.received += data.length;
         onBytes(data.length);
         return data;

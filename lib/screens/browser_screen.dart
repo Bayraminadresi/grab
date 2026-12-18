@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../engine/hls.dart';
+import '../main.dart';
 import '../services/media_sniffer.dart';
 import '../strings.dart';
 import 'add_link_sheet.dart';
@@ -56,19 +58,63 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _focus.unfocus();
   }
 
+  final Set<String> _checking = {};
+
   void _add(String url, {String? page, Map<String, String> headers = const {}, bool hls = false}) {
-    if (_found.containsKey(url)) {
-      // Keep a "guessed" entry until we learn more.
-      if (!hls || _found[url]!.isHls) return;
-    }
+    if (_found.containsKey(url) && (!hls || _found[url]!.isHls)) return;
     var m = classifyRequest(url, page ?? _pageUrl, headers: headers);
     if (hls) {
       // The answer started with #EXTM3U: a playlist, whatever the URL says.
       m = FoundMedia(url: url, pageUrl: page ?? _pageUrl, isHls: true, headers: m?.headers ?? headers);
     }
     if (m == null || !mounted) return;
-    final found = m;
-    setState(() => _found[url] = found);
+    if (m.guessed) {
+      _verify(m);
+      return;
+    }
+    _show(m);
+  }
+
+  Future<void> _show(FoundMedia m) async {
+    if (!mounted) return;
+    setState(() => _found[m.url] = m);
+    m.title = await _web?.getTitle();
+    if (mounted) setState(() {});
+  }
+
+  /// Download the first bytes and keep the entry only if it really is video
+  /// or sound (or a playlist). Thumbnails and other pictures are dropped.
+  Future<void> _verify(FoundMedia m) async {
+    if (_checking.contains(m.url) || _checking.length > 8) return;
+    _checking.add(m.url);
+    try {
+      final headers = await _headersOf(m);
+      final bytes = await fetchBytes(manager.client, Uri.parse(m.url), headers, offset: 0, length: 512)
+          .timeout(const Duration(seconds: 12));
+      switch (sniffBytes(bytes)) {
+        case ContentKind.hls:
+          await _show(FoundMedia(url: m.url, pageUrl: m.pageUrl, isHls: true, headers: m.headers));
+        case ContentKind.media:
+          await _show(FoundMedia(url: m.url, pageUrl: m.pageUrl, isHls: false, headers: m.headers));
+        case ContentKind.image:
+        case ContentKind.other:
+          break;
+      }
+    } catch (_) {
+      // Could not check it: leave it out rather than show a wrong entry.
+    } finally {
+      _checking.remove(m.url);
+    }
+  }
+
+  Future<Map<String, String>> _headersOf(FoundMedia m) async {
+    _userAgent ??= await _web?.evaluateJavascript(source: 'navigator.userAgent') as String?;
+    final cookies = await CookieManager.instance().getCookies(url: WebUri(m.url));
+    return downloadHeaders(
+      m,
+      userAgent: _userAgent,
+      cookies: cookies.map((c) => '${c.name}=${c.value}').join('; '),
+    );
   }
 
   Future<void> _scan() async {
@@ -95,15 +141,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   Future<void> _download(FoundMedia m) async {
-    _userAgent ??= await _web?.evaluateJavascript(source: 'navigator.userAgent') as String?;
-    final cookies = await CookieManager.instance().getCookies(url: WebUri(m.url));
-    final headers = downloadHeaders(
-      m,
-      userAgent: _userAgent,
-      cookies: cookies.map((c) => '${c.name}=${c.value}').join('; '),
-    );
+    final headers = await _headersOf(m);
     if (!mounted) return;
-    await showAddLink(context, url: m.url, headers: headers);
+    final t = m.title?.trim();
+    await showAddLink(
+      context,
+      url: m.url,
+      headers: headers,
+      suggestedName: m.isHls && t != null && t.isNotEmpty ? t : null,
+    );
   }
 
   Future<void> _showFound() async {
@@ -131,8 +177,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 for (final m in items)
                   ListTile(
                     leading: Icon(m.isHls ? Icons.live_tv_outlined : Icons.movie_outlined),
-                    title: Text(m.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    subtitle: Text('${m.isHls ? 'HLS · ' : ''}${m.host}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                    title: Text(m.displayName, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: Text('${m.isHls ? S.hlsVideo : S.videoFile} · ${m.host}', maxLines: 1, overflow: TextOverflow.ellipsis),
                     trailing: const Icon(Icons.download),
                     onTap: () {
                       Navigator.pop(ctx);

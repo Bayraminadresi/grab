@@ -9,7 +9,7 @@ class S {
   static String _t(String en, String tr) => lang == AppLang.tr ? tr : en;
 
   static const String appName = 'Grab';
-  static const String appVersion = '1.0.1';
+  static const String appVersion = '1.0.2';
   static const String license = 'MIT';
   static const String githubUrl = 'https://github.com/Bayraminadresi/grab';
 
@@ -114,6 +114,7 @@ class S {
   static String get videoOnly => _t('video only, sound is separate', 'yalnız görüntü, ses ayrı');
   static String get notALink => _t('This is not a web link.', 'Bu bir web bağlantısı değil.');
   static String get checkFailed => _t('Could not reach the file', 'Dosyaya ulaşılamadı');
+  static String get videoFile => _t('Video file', 'Video dosyası');
   static String get hlsVideo => _t('Streaming video (HLS)', 'Akış videosu (HLS)');
   static String duration(String d) => _t('Length $d', 'Süre $d');
   static String get startNow => _t('Start now', 'Hemen başlat');
