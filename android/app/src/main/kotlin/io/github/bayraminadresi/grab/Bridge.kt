@@ -80,6 +80,17 @@ class Bridge(private val app: Context, engine: FlutterEngine) {
                         MediaScannerConnection.scanFile(app, arrayOf(path), null, null)
                         result.success(null)
                     }
+                    "mux" -> {
+                        val video = call.argument<String>("video")!!
+                        val audio = call.argument<String>("audio")
+                        val out = call.argument<String>("out")!!
+                        // Long work: off the main thread, answer on it.
+                        Thread {
+                            val r = Muxer.mux(video, audio, out)
+                            main.post { result.success(r) }
+                        }.start()
+                    }
+                    "clip" -> result.success(clip(call.argument<Number>("since")?.toLong() ?: 0L))
                     "open" -> result.success(
                         open(call.argument<String>("path")!!, call.argument<String>("mime"), false),
                     )
@@ -102,6 +113,25 @@ class Bridge(private val app: Context, engine: FlutterEngine) {
         val own = File(app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: app.filesDir, "Grab")
         own.mkdirs()
         return own.absolutePath
+    }
+
+    /**
+     * The text on the clipboard, only when it was copied after [since]
+     * (so Android's "pasted from clipboard" note appears once per copy).
+     * Returns {time, text} or {time} when nothing new.
+     */
+    private fun clip(since: Long): Map<String, Any?> {
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val desc = cm.primaryClipDescription ?: return mapOf("time" to since)
+        val time = desc.timestamp
+        if (time <= since) return mapOf("time" to since)
+        if (!desc.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_PLAIN) &&
+            !desc.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_URILIST)
+        ) {
+            return mapOf("time" to time)
+        }
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()
+        return mapOf("time" to time, "text" to text)
     }
 
     fun send(method: String, arg: Any? = null) {

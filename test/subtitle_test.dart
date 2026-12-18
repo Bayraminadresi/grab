@@ -83,4 +83,14 @@ v720/prog_index.m3u8
     expect(stripMediaExt('film.mp4'), 'film');
     expect(stripMediaExt('index.m3u8'), 'index');
   });
+
+  test('DASH manifests are found, their init pieces are not', () {
+    final m = classifyRequest('https://cdn.example/v/manifest.mpd', 'https://site.example/');
+    expect(m?.isDash, true);
+    expect(m?.isStream, true);
+    for (final u in ['https://cdn.example/v/init.mp4', 'https://cdn.example/v/video_init.mp4', 'https://cdn.example/v/init-stream0.m4s']) {
+      expect(classifyRequest(u, 'https://site.example/'), isNull, reason: u);
+    }
+    expect(sniffBytes('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'.codeUnits), ContentKind.dash);
+  });
 }

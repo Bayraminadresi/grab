@@ -3,7 +3,8 @@
 
 enum TaskStatus { queued, running, paused, completed, failed }
 
-enum TaskKind { file, hls }
+/// file: one URL. hls: an HLS media playlist. dash: tracks of a DASH manifest.
+enum TaskKind { file, hls, dash }
 
 /// One byte range of a file, downloaded by one connection.
 ///
@@ -52,6 +53,9 @@ class DownloadTask {
     this.hlsTotal = 0,
     this.error,
     this.note,
+    this.audioUrl,
+    this.rep,
+    this.audioRep,
     int? createdAt,
     this.completedAt,
   }) : segments = segments ?? [],
@@ -87,6 +91,17 @@ class DownloadTask {
 
   /// Extra information shown under the name (for example "video only").
   String? note;
+
+  /// Separate sound: the HLS sound playlist ([TaskKind.hls]); joined with
+  /// the picture into one MP4 when the download ends.
+  String? audioUrl;
+
+  /// DASH: ids of the chosen picture and sound tracks in the manifest [url].
+  String? rep;
+  String? audioRep;
+
+  /// Not saved: picture and sound are being joined.
+  bool merging = false;
   final int createdAt;
   int? completedAt;
 
@@ -102,7 +117,7 @@ class DownloadTask {
   /// 0..1, or null when the size is unknown.
   double? get progress {
     if (status == TaskStatus.completed) return 1;
-    if (kind == TaskKind.hls) {
+    if (kind != TaskKind.file) {
       return hlsTotal > 0 ? hlsDone / hlsTotal : null;
     }
     if (total > 0) return (received / total).clamp(0, 1).toDouble();
@@ -112,7 +127,7 @@ class DownloadTask {
   /// Seconds left at the current speed, or null.
   int? get etaSeconds {
     if (speed < 1 || status != TaskStatus.running) return null;
-    if (kind == TaskKind.hls) {
+    if (kind != TaskKind.file) {
       if (hlsDone == 0 || hlsTotal == 0) return null;
       final estTotal = received / hlsDone * hlsTotal;
       return ((estTotal - received) / speed).round();
@@ -140,6 +155,9 @@ class DownloadTask {
     'hlsTotal': hlsTotal,
     'error': error,
     'note': note,
+    'audioUrl': audioUrl,
+    'rep': rep,
+    'audioRep': audioRep,
     'createdAt': createdAt,
     'completedAt': completedAt,
   };
@@ -165,6 +183,9 @@ class DownloadTask {
     hlsTotal: j['hlsTotal'] as int? ?? 0,
     error: j['error'] as String?,
     note: j['note'] as String?,
+    audioUrl: j['audioUrl'] as String?,
+    rep: j['rep'] as String?,
+    audioRep: j['audioRep'] as String?,
     createdAt: j['createdAt'] as int?,
     completedAt: j['completedAt'] as int?,
   );

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../engine/dash.dart';
 import '../engine/hls.dart';
 import '../engine/http_util.dart';
 import '../engine/video_size.dart';
@@ -27,7 +28,7 @@ Future<void> showAddLink(
   );
 }
 
-enum _Stage { input, checking, file, hls, error }
+enum _Stage { input, checking, file, hls, dash, error }
 
 class AddLinkSheet extends StatefulWidget {
   const AddLinkSheet({super.key, this.url, this.headers = const {}, this.suggestedName});
@@ -49,6 +50,10 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
   List<HlsVariant> _variants = const [];
   HlsVariant? _variant;
   HlsMedia? _media; // when the link is already a media playlist
+  HlsPlaylist? _master; // to find the separate sound of a quality
+  DashManifest? _dash;
+  List<DashRep> _reps = const []; // DASH pictures (or sounds, if no picture)
+  DashRep? _rep;
   double _seconds = 0; // length of a master playlist's video, for sizes
   int _mediaSize = -1; // estimated size of a media playlist
   VideoSize? _picture; // read from the video's own bytes
@@ -88,18 +93,23 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
   }
 
   /// Many sites hide playlists behind .txt, .png or no extension. A
-  /// playlist always starts with "#EXTM3U", so look at the first bytes.
-  Future<bool> _startsLikePlaylist(String url, ProbeResult info) async {
+  /// playlist starts with "#EXTM3U", a DASH manifest has "<MPD" near the
+  /// top: look at the first bytes. Returns 'hls', 'dash' or null.
+  Future<String?> _sniffKind(String url, ProbeResult info) async {
     final m = info.mime ?? '';
-    if (m.startsWith('video/') || m.startsWith('audio/') || m.contains('zip')) return false;
-    if (info.total > 5 * 1024 * 1024) return false;
+    if (m.contains('dash+xml')) return 'dash';
+    if (m.startsWith('video/') || m.startsWith('audio/') || m.contains('zip')) return null;
+    if (info.total > 5 * 1024 * 1024) return null;
     try {
-      final b = await fetchBytes(manager.client, Uri.parse(url), widget.headers, offset: 0, length: 64);
-      return String.fromCharCodes(b.take(7)) == '#EXTM3U';
-    } catch (_) {
-      return false;
-    }
+      final b = await fetchBytes(manager.client, Uri.parse(url), widget.headers, offset: 0, length: 2048);
+      final t = String.fromCharCodes(b);
+      if (t.startsWith('#EXTM3U') || t.startsWith('\uFEFF#EXTM3U')) return 'hls';
+      if (looksLikeDash(t)) return 'dash';
+    } catch (_) {}
+    return null;
   }
+
+  bool _looksDash(String url) => (Uri.tryParse(url)?.path.toLowerCase() ?? '').endsWith('.mpd');
 
   String _baseName(String name) => stripMediaExt(name);
 
@@ -123,11 +133,37 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
     try {
       ProbeResult? info;
       var hls = _looksHls(url);
-      if (!hls) {
+      var dash = !hls && _looksDash(url);
+      if (!hls && !dash) {
         info = await probe(manager.client, url, widget.headers);
-        hls = info.isHls || await _startsLikePlaylist(url, info);
+        if (info.isHls) {
+          hls = true;
+        } else {
+          final kind = await _sniffKind(url, info);
+          hls = kind == 'hls';
+          dash = kind == 'dash';
+        }
       }
       if (id != _check || !mounted) return;
+      if (dash) {
+        final m = await loadDash(manager.client, url, widget.headers);
+        if (id != _check || !mounted) return;
+        _name.text = _baseName(sanitizeFileName(widget.suggestedName ??
+            'video ${DateTime.now().toIso8601String().substring(0, 16).replaceAll(':', '-')}'));
+        final reps = m.videos.isNotEmpty ? m.videos : m.audios;
+        setState(() {
+          _stage = _Stage.dash;
+          _dash = m;
+          _reps = reps;
+          _rep = reps.isEmpty ? null : reps.first;
+        });
+        if (m.live) {
+          _fail(S.error('live'));
+        } else if (reps.isEmpty) {
+          _fail(S.error(m.drm ? 'drm' : 'empty'));
+        }
+        return;
+      }
       if (hls) {
         final pl = await loadPlaylist(manager.client, url, widget.headers);
         if (id != _check || !mounted) return;
@@ -141,6 +177,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
           _seconds = 0;
           _mediaSize = -1;
           _picture = null;
+          _master = pl.isMaster ? pl : null;
           if (pl.isMaster) {
             _variants = pl.variants;
             _variant = pl.variants.isEmpty ? null : pl.variants.first;
@@ -198,15 +235,27 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
           fileName: _name.text.trim().isEmpty ? null : _name.text.trim(),
           headers: widget.headers,
         );
+      } else if (_stage == _Stage.dash) {
+        final r = _rep!;
+        final audioOnly = r.kind == 'audio';
+        manager.addDash(
+          mpdUrl: _url.text.trim(),
+          rep: r.id,
+          audioRep: audioOnly ? null : _dash!.bestAudio?.id,
+          audioOnly: audioOnly,
+          dir: downloadsDir,
+          fileName: _name.text.trim().isEmpty ? 'video' : _name.text.trim(),
+          headers: widget.headers,
+        );
       } else {
         var mediaUrl = _url.text.trim();
         var media = _media;
-        String? note;
+        String? audioUrl;
         if (_variant != null) {
           mediaUrl = _variant!.uri.toString();
           final pl = await loadPlaylist(manager.client, mediaUrl, widget.headers);
           media = pl.media;
-          if (_variant!.audioGroup != null) note = S.videoOnly;
+          audioUrl = _master?.audioFor(_variant!)?.toString();
         }
         if (media == null) throw const FormatException();
         if (!media.endList) throw HlsError('live');
@@ -218,7 +267,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
           headers: widget.headers,
           fmp4: media.isFmp4,
           subtitle: media.isSubtitle,
-          note: note,
+          audioUrl: media.isSubtitle ? null : audioUrl,
         );
       }
       if (mounted) Navigator.of(context).pop();
@@ -291,13 +340,17 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
               ]),
             if (_stage == _Stage.error)
               Text(_error ?? S.checkFailed, style: TextStyle(color: theme.colorScheme.error)),
-            if (_stage == _Stage.file || _stage == _Stage.hls) ...[
+            if (_stage == _Stage.file || _stage == _Stage.hls || _stage == _Stage.dash) ...[
               TextField(
                 controller: _name,
                 decoration: InputDecoration(
                   labelText: S.fileName,
                   border: const OutlineInputBorder(),
-                  suffixText: _stage == _Stage.hls ? (_isSubtitle ? '.vtt' : '.ts / .mp4') : null,
+                  suffixText: _stage == _Stage.dash
+                      ? (_rep?.kind == 'audio' ? '.m4a' : '.mp4')
+                      : _stage == _Stage.hls
+                          ? (_isSubtitle ? '.vtt' : (manager.muxer != null ? '.mp4' : '.ts / .mp4'))
+                          : null,
                 ),
               ),
               const SizedBox(height: 12),
@@ -338,12 +391,44 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
                               ? Text('~${formatBytes(estimateHlsSize(v, _seconds))}',
                                   style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600))
                               : null,
-                          subtitle: v.audioGroup != null ? Text(S.videoOnly) : null,
+                          subtitle: v.audioGroup != null
+                              ? Text(manager.muxer != null ? S.soundJoined : S.videoOnly)
+                              : null,
                         ),
                     ],
                   ),
                 ),
               ],
+            ],
+            if (_stage == _Stage.dash && _dash != null) ...[
+              Text(S.dashVideo, style: muted),
+              const SizedBox(height: 4),
+              if (_dash!.duration > 0) Text(S.duration(formatDuration(_dash!.duration.round())), style: muted),
+              if (_dash!.bestAudio != null && _dash!.videos.isNotEmpty)
+                Text(S.soundTrack(_dash!.bestAudio!.qualityLabel), style: muted),
+              const SizedBox(height: 12),
+              Text(S.quality, style: theme.textTheme.titleSmall),
+              RadioGroup<DashRep>(
+                groupValue: _rep,
+                onChanged: (v) => setState(() => _rep = v),
+                child: Column(
+                  children: [
+                    for (final r in _reps)
+                      RadioListTile<DashRep>(
+                        value: r,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(r.qualityLabel),
+                        subtitle: r.kind == 'video' && r.width > 0 ? Text('${r.width}×${r.height}') : null,
+                        secondary: _dash!.duration > 0 && r.bandwidth > 0
+                            ? Text(
+                                '~${formatBytes(estimateDashSize(r, r.kind == 'video' ? _dash!.bestAudio : null, _dash!.duration))}',
+                                style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                              )
+                            : null,
+                      ),
+                  ],
+                ),
+              ),
             ],
             const SizedBox(height: 20),
             Row(
@@ -355,7 +440,9 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
                   FilledButton(onPressed: _probe, child: Text(S.check))
                 else
                   FilledButton.icon(
-                    onPressed: (_stage == _Stage.file || _stage == _Stage.hls) && !_busy ? _start : null,
+                    onPressed: (_stage == _Stage.file || _stage == _Stage.hls || _stage == _Stage.dash) && !_busy
+                        ? _start
+                        : null,
                     icon: const Icon(Icons.download),
                     label: Text(S.download),
                   ),

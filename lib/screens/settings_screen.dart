@@ -94,6 +94,13 @@ class SettingsScreen extends StatelessWidget {
                   ),
                 ),
               ),
+              SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                title: Text(S.askClipboard),
+                subtitle: Text(S.askClipboardText),
+                value: settings.askClipboard,
+                onChanged: settings.setAskClipboard,
+              ),
               section(
                 S.folder,
                 Text(downloadsDir.replaceFirst('/storage/emulated/0/', ''), style: theme.textTheme.bodyMedium),

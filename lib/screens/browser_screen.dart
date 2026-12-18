@@ -12,6 +12,7 @@ import '../services/media_sniffer.dart';
 import '../strings.dart';
 import '../widgets/app_logo.dart';
 import 'add_link_sheet.dart';
+import 'page_files_sheet.dart';
 
 /// One browser tab: its web view, address and the media it found.
 class BrowserTab extends ChangeNotifier {
@@ -168,7 +169,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   String _toUrl(String text) {
     final t = text.trim();
-    final looksUrl = !t.contains(' ') &&
+    final looksUrl =
+        !t.contains(' ') &&
         (t.startsWith('http://') ||
             t.startsWith('https://') ||
             RegExp(r'^[\w-]+(\.[\w-]+)+(:\d+)?(/.*)?$').hasMatch(t));
@@ -232,13 +234,26 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   // ---------- finding media ----------
 
-  void _add(BrowserTab tab, String url, {String? page, Map<String, String> headers = const {}, bool hls = false}) {
+  void _add(
+    BrowserTab tab,
+    String url, {
+    String? page,
+    Map<String, String> headers = const {},
+    bool hls = false,
+    bool dash = false,
+  }) {
     final known = tab.found[url];
-    if (known != null && (!hls || known.isHls)) return;
+    if (known != null && (!(hls || dash) || known.isStream)) return;
     var m = classifyRequest(url, page ?? tab.url, headers: headers);
-    if (hls) {
-      // The answer started with #EXTM3U: a playlist, whatever the URL says.
-      m = FoundMedia(url: url, pageUrl: page ?? tab.url, isHls: true, headers: m?.headers ?? headers);
+    if (hls || dash) {
+      // The answer was a playlist / manifest, whatever the URL says.
+      m = FoundMedia(
+        url: url,
+        pageUrl: page ?? tab.url,
+        isHls: hls && !dash,
+        isDash: dash,
+        headers: m?.headers ?? headers,
+      );
     }
     if (m == null || !mounted) return;
     if (m.guessed) {
@@ -251,7 +266,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   void _show(BrowserTab tab, FoundMedia m) {
     if (!mounted) return;
     final known = tab.found[m.url];
-    if (known != null && known.isHls == m.isHls) return;
+    if (known != null && known.isStream == m.isStream) return;
     m.title = tab.title.isEmpty ? null : tab.title;
     tab.found[m.url] = m;
     tab.changed();
@@ -267,12 +282,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final gen = tab.generation;
     try {
       final headers = await _headersOf(tab, m);
-      final bytes = await fetchBytes(manager.client, Uri.parse(m.url), headers, offset: 0, length: 512)
-          .timeout(const Duration(seconds: 12));
+      final bytes = await fetchBytes(
+        manager.client,
+        Uri.parse(m.url),
+        headers,
+        offset: 0,
+        length: 512,
+      ).timeout(const Duration(seconds: 12));
       if (gen != tab.generation && m.foundAt.isBefore(DateTime.now().subtract(const Duration(seconds: 4)))) return;
       switch (sniffBytes(bytes)) {
         case ContentKind.hls:
           _show(tab, FoundMedia(url: m.url, pageUrl: m.pageUrl, isHls: true, headers: m.headers));
+        case ContentKind.dash:
+          _show(tab, FoundMedia(url: m.url, pageUrl: m.pageUrl, isHls: false, isDash: true, headers: m.headers));
         case ContentKind.media:
           _show(tab, FoundMedia(url: m.url, pageUrl: m.pageUrl, isHls: false, headers: m.headers));
         case ContentKind.image:
@@ -307,8 +329,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
   Future<void> _inspect(BrowserTab tab, FoundMedia m) async {
     try {
       final headers = await _headersOf(tab, m);
-      final info = await inspectMedia(manager.client, m.url, hls: m.isHls, headers: headers)
-          .timeout(const Duration(seconds: 20));
+      final info = await inspectMedia(
+        manager.client,
+        m.url,
+        hls: m.isHls,
+        dash: m.isDash,
+        headers: headers,
+      ).timeout(const Duration(seconds: 20));
       if (tab.found[m.url] != m) return; // the page moved on
       if (info.isSubtitle) m.isSubtitle = true;
       m.detail = _detail(m, info);
@@ -324,17 +351,18 @@ class _BrowserScreenState extends State<BrowserScreen> {
             ..detail = S.subtitleInVideo;
           continue;
         }
-        tab.found[url] = FoundMedia(
-          url: url,
-          pageUrl: m.pageUrl,
-          isHls: true,
-          headers: m.headers,
-          isSubtitle: true,
-          name: s.label,
-        )
-          ..title = m.title
-          ..inspected = true
-          ..detail = S.subtitleInVideo;
+        tab.found[url] =
+            FoundMedia(
+                url: url,
+                pageUrl: m.pageUrl,
+                isHls: !m.isDash,
+                headers: m.headers,
+                isSubtitle: true,
+                name: s.label,
+              )
+              ..title = m.title
+              ..inspected = true
+              ..detail = S.subtitleInVideo;
       }
     } catch (_) {
       m.detail ??= '';
@@ -371,11 +399,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   Future<Map<String, String>> _headersOf(BrowserTab tab, FoundMedia m) async {
     _userAgent ??= await tab.web?.evaluateJavascript(source: 'navigator.userAgent') as String?;
     final cookies = await CookieManager.instance().getCookies(url: WebUri(m.url));
-    return downloadHeaders(
-      m,
-      userAgent: _userAgent,
-      cookies: cookies.map((c) => '${c.name}=${c.value}').join('; '),
-    );
+    return downloadHeaders(m, userAgent: _userAgent, cookies: cookies.map((c) => '${c.name}=${c.value}').join('; '));
   }
 
   Future<void> _download(BrowserTab tab, FoundMedia m) async {
@@ -385,7 +409,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     String? name;
     if (m.isSubtitle && t.isNotEmpty && m.name != null) {
       name = '$t - ${m.name}';
-    } else if (m.isHls && !m.isSubtitle && t.isNotEmpty) {
+    } else if (m.isStream && !m.isSubtitle && t.isNotEmpty) {
       name = t;
     }
     await showAddLink(context, url: m.url, headers: headers, suggestedName: name);
@@ -406,6 +430,24 @@ class _BrowserScreenState extends State<BrowserScreen> {
           _download(tab, m);
         },
       ),
+    );
+  }
+
+  /// Every file the page links to: pick some and download them together.
+  Future<void> _showPageFiles() async {
+    final tab = _tab;
+    final r = await tab.web?.evaluateJavascript(source: pageFilesJs);
+    if (!mounted) return;
+    var files = <PageFile>[];
+    if (r is String) {
+      try {
+        files = parsePageFiles(r);
+      } catch (_) {}
+    }
+    await showPageFiles(
+      context,
+      files: files,
+      headersFor: (url) => _headersOf(tab, FoundMedia(url: url, pageUrl: tab.url, isHls: false)),
     );
   }
 
@@ -440,7 +482,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
             if (args.isEmpty || args.first is! Map) return null;
             final a = args.first as Map;
             final url = a['url'] as String?;
-            if (url != null) _add(tab, url, page: a['page'] as String?, hls: a['hls'] == true);
+            if (url != null) {
+              _add(tab, url, page: a['page'] as String?, hls: a['hls'] == true, dash: a['dash'] == true);
+            }
             return null;
           },
         );
@@ -576,11 +620,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 isCollapsed: true,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 suffixIcon: typing && _address.text.isNotEmpty
-                    ? IconButton(
-                        tooltip: S.clear,
-                        icon: const Icon(Icons.close, size: 20),
-                        onPressed: _address.clear,
-                      )
+                    ? IconButton(tooltip: S.clear, icon: const Icon(Icons.close, size: 20), onPressed: _address.clear)
                     : null,
               ),
               onSubmitted: _go,
@@ -652,17 +692,26 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 icon: Icon(tab.progress < 100 && !tab.showStart ? Icons.close : Icons.refresh),
               ),
               IconButton(tooltip: S.home, onPressed: _home, icon: const Icon(Icons.home_outlined)),
-              const Spacer(),
-              FilledButton.icon(
-                onPressed: _showFound,
-                style: hasFinds
-                    ? null
-                    : FilledButton.styleFrom(
-                        backgroundColor: theme.colorScheme.surfaceContainerHighest,
-                        foregroundColor: theme.colorScheme.onSurfaceVariant,
-                      ),
-                icon: const Icon(Icons.video_library_outlined),
-                label: Text(S.videosFound(tab.videos.length)),
+              IconButton(
+                tooltip: S.pageFiles,
+                onPressed: tab.showStart || tab.web == null ? null : _showPageFiles,
+                icon: const Icon(Icons.library_add_check_outlined),
+              ),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.icon(
+                    onPressed: _showFound,
+                    style: hasFinds
+                        ? null
+                        : FilledButton.styleFrom(
+                            backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                            foregroundColor: theme.colorScheme.onSurfaceVariant,
+                          ),
+                    icon: const Icon(Icons.video_library_outlined),
+                    label: Text(S.videosFound(tab.videos.length), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                ),
               ),
               const SizedBox(width: 4),
             ],
@@ -809,11 +858,11 @@ class _FoundSheet extends StatelessWidget {
       child: Text(text, style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
     );
     Widget tile(FoundMedia m) {
-      final kind = m.isSubtitle ? S.subtitle : (m.isHls ? S.hlsVideo : S.videoFile);
+      final kind = m.isSubtitle ? S.subtitle : (m.isDash ? S.dashVideo : (m.isHls ? S.hlsVideo : S.videoFile));
       final d = m.detail;
       return ListTile(
         leading: Icon(
-          m.isSubtitle ? Icons.subtitles_outlined : (m.isHls ? Icons.live_tv_outlined : Icons.movie_outlined),
+          m.isSubtitle ? Icons.subtitles_outlined : (m.isStream ? Icons.live_tv_outlined : Icons.movie_outlined),
         ),
         title: Text(m.displayName, maxLines: 2, overflow: TextOverflow.ellipsis),
         subtitle: Column(
@@ -848,7 +897,10 @@ class _FoundSheet extends StatelessWidget {
                 ),
                 header(S.videos),
                 if (videos.isEmpty)
-                  Padding(padding: const EdgeInsets.fromLTRB(24, 4, 24, 8), child: Text(S.noMedia, style: muted)),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
+                    child: Text(S.noMedia, style: muted),
+                  ),
                 for (final m in videos) tile(m),
                 if (subs.isNotEmpty) ...[
                   const Divider(indent: 24, endIndent: 24),

@@ -15,6 +15,10 @@ Grab splits each file into parts and downloads the parts at the same time over s
 - **Faster downloads**: up to 16 connections per file. When one part finishes early, it takes over half of the slowest part, so no connection waits near the end.
 - **Pause and continue**: every part remembers how far it got. If the file changed on the server, the app notices and starts it again instead of making a broken file.
 - **Videos from web pages**: open the built-in browser, play the video, and tap *videos* to see what the page loaded. MP4, WebM and MP3 files download as they are; HLS streams (`.m3u8`) let you choose the quality, and their pieces are downloaded, decrypted (AES-128) and joined into one file.
+- **Picture and sound joined**: when a site sends the sound separately (HLS audio groups, DASH), both are downloaded and joined into one MP4. HLS videos made of `.ts` pieces are saved as `.mp4` too. This uses Android's own MediaExtractor/MediaMuxer: nothing is re-encoded and no extra library is added.
+- **DASH videos** (`.mpd`): found in the browser, with every quality and its size; sound is chosen automatically. Copy-protected (DRM) and live streams are not supported.
+- **Copied links**: copy a link in another app, come back to Grab and it asks whether to download it (can be turned off in Settings).
+- **Files on this page**: one tap lists every picture, document, archive, music and video file the page links to; pick some and download them together.
 - **Subtitles**: subtitle files and the subtitle tracks of HLS videos are listed under the videos and saved as one `.vtt` file.
 - **Size before you download**: every found video shows its quality, length and (estimated) size; each HLS quality shows its own size.
 - **Tabs**: the browser has tabs (top right), a plain start page and an address bar you can edit; searches go to DuckDuckGo.

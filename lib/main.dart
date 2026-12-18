@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'engine/download_manager.dart';
 import 'screens/home_screen.dart';
 import 'screens/welcome_screen.dart';
+import 'services/clip_watcher.dart';
 import 'services/native_bridge.dart';
 import 'services/settings_service.dart';
 import 'strings.dart';
@@ -16,6 +17,7 @@ final GlobalKey<ScaffoldMessengerState> messengerKey = GlobalKey<ScaffoldMesseng
 late final SettingsService settings;
 late final NativeBridge bridge;
 late final DownloadManager manager;
+final clips = ClipWatcher();
 
 /// Download/Grab (or the app's own folder when that is not writable).
 late final String downloadsDir;
@@ -34,6 +36,7 @@ Future<void> main() async {
     workRoot: Directory(await bridge.workDir()),
     host: bridge,
   );
+  manager.muxer = bridge.mux;
   _applySettings();
   settings.addListener(_applySettings);
   bridge.onPauseAll = manager.pauseAll;
@@ -42,6 +45,8 @@ Future<void> main() async {
     messengerKey.currentState?.showSnackBar(SnackBar(content: Text(S.timeoutPaused)));
   };
   await manager.load();
+  // Android lets an app read the clipboard only while it is on screen.
+  AppLifecycleListener(onResume: clips.check);
   runApp(const GrabApp());
 }
 

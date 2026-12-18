@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:pointycastle/export.dart';
 
+import 'dash.dart';
 import 'http_util.dart';
 import 'models.dart';
 
@@ -128,6 +129,12 @@ class HlsPlaylist {
 
   /// Separate sound playlists (EXT-X-MEDIA TYPE=AUDIO).
   final List<Uri> audio;
+
+  /// Sound playlist of each AUDIO group (the DEFAULT one, else the first).
+  Map<String, Uri> audioGroups = const {};
+
+  /// The separate sound for [v], or null when its sound is inside it.
+  Uri? audioFor(HlsVariant v) => v.audioGroup == null ? null : audioGroups[v.audioGroup];
   final HlsMedia? media;
 
   bool get isMaster => media == null;
@@ -195,12 +202,15 @@ HlsPlaylist parsePlaylist(String text, Uri base) {
     final audioWithUri = <String>{};
     final subtitles = <HlsSubtitle>[];
     final audio = <Uri>[];
+    final groups = <String, Uri>{};
     for (final l in lines) {
       if (!l.startsWith('#EXT-X-MEDIA:')) continue;
       final a = parseAttributes(l.substring(l.indexOf(':') + 1));
       if (a['TYPE'] == 'AUDIO' && a['URI'] != null && a['GROUP-ID'] != null) {
         audioWithUri.add(a['GROUP-ID']!);
-        audio.add(base.resolve(a['URI']!));
+        final u = base.resolve(a['URI']!);
+        audio.add(u);
+        if (!groups.containsKey(a['GROUP-ID']!) || a['DEFAULT'] == 'YES') groups[a['GROUP-ID']!] = u;
       }
       if (a['TYPE'] == 'SUBTITLES' && a['URI'] != null) {
         final uri = base.resolve(a['URI']!);
@@ -218,7 +228,7 @@ HlsPlaylist parsePlaylist(String text, Uri base) {
           audioGroup: audioWithUri.contains(v.audioGroup) ? v.audioGroup : null,
         ),
     ]..sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
-    return HlsPlaylist.master(cleaned, subtitles, audio);
+    return HlsPlaylist.master(cleaned, subtitles, audio)..audioGroups = groups;
   }
 
   var seq = 0;
@@ -436,7 +446,12 @@ class HlsDownloader {
     required this.workDir,
     required this.onBytes,
     this.maxRetries = 6,
+    this.muxer,
   });
+
+  /// Copies picture (+ sound) into one MP4: (video, audio, out) → null when
+  /// it worked. Null in tests and when not available.
+  final Future<String?> Function(String video, String? audio, String out)? muxer;
 
   final DownloadTask task;
   final HttpClient client;
@@ -458,27 +473,32 @@ class HlsDownloader {
   }
 
   Future<bool> run() async {
-    final playlist = await loadPlaylist(client, task.url, task.headers);
-    if (playlist.isMaster) {
-      // Should not happen (the quality is chosen when adding); take the best.
-      if (playlist.variants.isEmpty) throw HlsError('empty');
-      task.url = playlist.variants.first.uri.toString();
-      return run();
+    final video = await _loadMain();
+    final audio = await _loadAudio();
+    for (final m in [video, ?audio]) {
+      if (!m.endList) throw HlsError('live');
+      if (m.hasUnsupportedKey) throw HlsError('drm');
+      if (m.segments.isEmpty) throw HlsError('empty');
     }
-    final media = playlist.media!;
-    if (!media.endList) throw HlsError('live');
-    if (media.hasUnsupportedKey) throw HlsError('drm');
-    if (media.segments.isEmpty) throw HlsError('empty');
+    final subtitle = video.isSubtitle || task.mime == 'text/vtt';
 
     await workDir.create(recursive: true);
-    final pieces = media.segments;
-    task.hlsTotal = pieces.length;
+    final audioDir = Directory('${workDir.path}/a');
+    if (audio != null) await audioDir.create(recursive: true);
+    // Picture pieces keep their old names, so downloads paused by an older
+    // version continue.
+    String name(Directory d, int i) => '${d.path}/${i.toString().padLeft(6, '0')}.seg';
+    final jobs = <(HlsSegment, String)>[
+      for (var i = 0; i < video.segments.length; i++) (video.segments[i], name(workDir, i)),
+      if (audio != null)
+        for (var i = 0; i < audio.segments.length; i++) (audio.segments[i], name(audioDir, i)),
+    ];
+    task.hlsTotal = jobs.length;
 
-    String pieceName(int i) => '${workDir.path}/${i.toString().padLeft(6, '0')}.seg';
     var done = 0;
     var bytes = 0;
-    for (var i = 0; i < pieces.length; i++) {
-      final f = File(pieceName(i));
+    for (final j in jobs) {
+      final f = File(j.$2);
       if (f.existsSync()) {
         done++;
         bytes += f.lengthSync();
@@ -494,16 +514,16 @@ class HlsDownloader {
       while (!_cancelled && failure == null) {
         int i;
         do {
-          if (next >= pieces.length) return;
+          if (next >= jobs.length) return;
           i = next++;
-        } while (File(pieceName(i)).existsSync());
+        } while (File(jobs[i].$2).existsSync());
         task.activeConnections++;
         try {
-          final data = await _piece(pieces[i]);
+          final data = await _piece(jobs[i].$1);
           if (_cancelled) return;
-          final tmp = File('${pieceName(i)}.tmp');
+          final tmp = File('${jobs[i].$2}.tmp');
           await tmp.writeAsBytes(data, flush: true);
-          await tmp.rename(pieceName(i));
+          await tmp.rename(jobs[i].$2);
           task.hlsDone++;
         } catch (e, st) {
           if (_cancelled) return;
@@ -523,22 +543,94 @@ class HlsDownloader {
     }
     if (_cancelled) return false;
 
-    // Join: [init piece] + every piece in order → the .part file.
     final out = File(task.partPath);
     await out.parent.create(recursive: true);
-    if (media.isSubtitle || task.mime == 'text/vtt') {
+    if (subtitle) {
       final texts = [
-        for (var i = 0; i < pieces.length; i++)
-          utf8.decode(await File(pieceName(i)).readAsBytes(), allowMalformed: true),
+        for (var i = 0; i < video.segments.length; i++)
+          utf8.decode(await File(name(workDir, i)).readAsBytes(), allowMalformed: true),
       ];
       await out.writeAsString(mergeWebVtt(texts), flush: true);
-      task.total = await out.length();
-      task.received = task.total;
-      try {
-        await workDir.delete(recursive: true);
-      } catch (_) {}
-      return true;
+      return _done(out);
     }
+
+    // Copy into an MP4 when there is separate sound, or the pieces are
+    // MPEG-TS (many players cannot seek in .ts).
+    final mux = muxer;
+    final wantMux = mux != null && (audio != null || !video.isFmp4);
+    final videoJoin = wantMux ? File('${workDir.path}/video.join') : out;
+    if (!await _join(video, (i) => name(workDir, i), videoJoin)) return false;
+    File? audioJoin;
+    if (audio != null) {
+      audioJoin = File('${workDir.path}/audio.join');
+      if (!await _join(audio, (i) => name(audioDir, i), audioJoin)) return false;
+    }
+    if (!wantMux) {
+      if (audioJoin != null) await _keepAudioBeside(audioJoin, audio!);
+      return _done(out);
+    }
+
+    task.merging = true;
+    onBytes(0);
+    String? why;
+    try {
+      why = await mux(videoJoin.path, audioJoin?.path, out.path);
+    } catch (e) {
+      why = 'error:$e';
+    } finally {
+      task.merging = false;
+    }
+    if (_cancelled) return false;
+    if (why == null && out.existsSync() && out.lengthSync() > 0) return _done(out);
+
+    // Could not copy into MP4 (an unusual codec): keep the joined pieces as
+    // they are, and the sound as its own file next to the picture.
+    task.fileName = _withExt(task.fileName, video.isFmp4 ? 'mp4' : 'ts');
+    final fallback = File(task.partPath);
+    await videoJoin.rename(fallback.path);
+    if (audioJoin != null) {
+      await _keepAudioBeside(audioJoin, audio!);
+      task.note = 'audioapart';
+    }
+    return _done(fallback);
+  }
+
+  Future<HlsMedia> _loadMain() async {
+    if (task.kind == TaskKind.dash) {
+      final m = await loadDash(client, task.url, task.headers);
+      if (m.live) throw HlsError('live');
+      final rep = m.byId(task.rep, 'video') ?? m.byId(task.rep, 'audio') ?? m.byId(task.rep, 'text') ??
+          (m.videos.isNotEmpty ? m.videos.first : (m.audios.isNotEmpty ? m.audios.first : null));
+      if (rep == null) throw HlsError(m.drm ? 'drm' : 'empty');
+      return rep.toMedia(client, task.headers, m.duration);
+    }
+    final playlist = await loadPlaylist(client, task.url, task.headers);
+    if (playlist.isMaster) {
+      // Should not happen (the quality is chosen when adding); take the best.
+      if (playlist.variants.isEmpty) throw HlsError('empty');
+      final best = playlist.variants.first;
+      task.url = best.uri.toString();
+      task.audioUrl ??= playlist.audioFor(best)?.toString();
+      return _loadMain();
+    }
+    return playlist.media!;
+  }
+
+  Future<HlsMedia?> _loadAudio() async {
+    if (task.kind == TaskKind.dash) {
+      if (task.audioRep == null) return null;
+      final m = await loadDash(client, task.url, task.headers);
+      final rep = m.byId(task.audioRep, 'audio');
+      return rep?.toMedia(client, task.headers, m.duration);
+    }
+    final a = task.audioUrl;
+    if (a == null) return null;
+    final pl = await loadPlaylist(client, a, task.headers);
+    return pl.media;
+  }
+
+  /// [init piece] + every piece in order → [out].
+  Future<bool> _join(HlsMedia media, String Function(int) piece, File out) async {
     final sink = out.openWrite();
     try {
       if (media.initUri != null) {
@@ -552,20 +644,40 @@ class HlsDownloader {
           ),
         );
       }
-      for (var i = 0; i < pieces.length; i++) {
+      for (var i = 0; i < media.segments.length; i++) {
         if (_cancelled) return false;
-        await sink.addStream(File(pieceName(i)).openRead());
+        await sink.addStream(File(piece(i)).openRead());
       }
     } finally {
       await sink.close();
     }
-    if (_cancelled) return false;
+    return !_cancelled;
+  }
+
+  Future<void> _keepAudioBeside(File audioJoin, HlsMedia audio) async {
+    final dot = task.fileName.lastIndexOf('.');
+    final base = dot > 0 ? task.fileName.substring(0, dot) : task.fileName;
+    final ext = audio.isFmp4 ? 'm4a' : (audio.segments.first.uri.path.toLowerCase().endsWith('.aac') ? 'aac' : 'ts');
+    final target = uniqueFileName(task.dir, '$base - audio.$ext');
+    try {
+      await audioJoin.rename('${task.dir}/$target');
+    } catch (_) {
+      await audioJoin.copy('${task.dir}/$target');
+    }
+  }
+
+  Future<bool> _done(File out) async {
     task.total = await out.length();
     task.received = task.total;
     try {
       await workDir.delete(recursive: true);
     } catch (_) {}
     return true;
+  }
+
+  static String _withExt(String name, String ext) {
+    final dot = name.lastIndexOf('.');
+    return '${dot > 0 ? name.substring(0, dot) : name}.$ext';
   }
 
   void cancelOthers() {

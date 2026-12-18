@@ -37,6 +37,18 @@ class NativeBridge implements ManagerHost {
 
   Future<String> workDir() async => (await _ch.invokeMethod<String>('workDir'))!;
 
+  /// Copy picture [video] (and sound [audio]) into one MP4 [out] without
+  /// re-encoding. Null when it worked, otherwise a short reason.
+  Future<String?> mux(String video, String? audio, String out) =>
+      _ch.invokeMethod<String>('mux', {'video': video, 'audio': audio, 'out': out});
+
+  /// Text copied after [since] (ms), and the copy time. Text is null when
+  /// nothing new was copied.
+  Future<(int, String?)> clipboard(int since) async {
+    final r = await _ch.invokeMapMethod<String, Object?>('clip', {'since': since});
+    return ((r?['time'] as num?)?.toInt() ?? since, r?['text'] as String?);
+  }
+
   Future<bool> open(String path, String? mime) async =>
       await _ch.invokeMethod<bool>('open', {'path': path, 'mime': mime}) ?? false;
 

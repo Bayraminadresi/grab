@@ -9,7 +9,7 @@ class S {
   static String _t(String en, String tr) => lang == AppLang.tr ? tr : en;
 
   static const String appName = 'Grab';
-  static const String appVersion = '1.1.2';
+  static const String appVersion = '1.2.0';
   static const String license = 'MIT';
   static const String githubUrl = 'https://github.com/Bayraminadresi/grab';
 
@@ -96,6 +96,8 @@ class S {
         return _t('This video is copy-protected', 'Bu video kopya korumalı');
       case 'empty':
         return _t('The video list is empty', 'Video listesi boş');
+      case 'format':
+        return _t('The video list could not be read', 'Video listesi okunamadı');
     }
     return failed;
   }
@@ -111,6 +113,37 @@ class S {
   static String get resumableNo => _t('Cannot continue after a stop; one connection',
       'Durursa baştan başlar; tek bağlantı');
   static String get quality => _t('Quality', 'Kalite');
+  static String get soundJoined => _t('sound is separate, it will be joined', 'ses ayrı, birleştirilecek');
+  static String get dashVideo => _t('Streaming video (DASH)', 'Akış videosu (DASH)');
+  static String soundTrack(String q) => _t('Sound: $q (joined with the picture)', 'Ses: $q (görüntüyle birleştirilir)');
+  static String get askClipboard => _t('Offer copied links', 'Kopyalanan bağlantıları sor');
+  static String get askClipboardText => _t(
+    'When you copy a link in another app and come back, Grab asks whether to download it.',
+    'Başka bir uygulamada bağlantı kopyalayıp Grab\'a dönünce indirilsin mi diye sorar.',
+  );
+  static String get pageFiles => _t('Files on this page', 'Sayfadaki dosyalar');
+  static String get noPageFiles => _t(
+    'This page links to no files (pictures, documents, archives, music, videos).',
+    'Bu sayfada dosya bağlantısı yok (resim, belge, arşiv, müzik, video).',
+  );
+  static String get groupAudio => _t('Music and sound', 'Müzik ve ses');
+  static String get groupImages => _t('Pictures', 'Resimler');
+  static String get groupDocuments => _t('Documents', 'Belgeler');
+  static String get groupArchives => _t('Archives and apps', 'Arşivler ve uygulamalar');
+  static String get selectAll => _t('Select all', 'Tümünü seç');
+  static String get selectNone => _t('Select none', 'Seçimi kaldır');
+  static String downloadN(int n) => _t('Download $n', '$n dosyayı indir');
+  static String checkingFiles(int d, int n) => _t('Checking $d / $n…', 'Bakılıyor $d / $n…');
+  static String filesAdded(int ok, int bad) => bad == 0
+      ? _t('$ok files added to the downloads', '$ok dosya indirmelere eklendi')
+      : _t('$ok files added, $bad could not be reached', '$ok dosya eklendi, $bad dosyaya ulaşılamadı');
+  static String get merging => _t('Joining picture and sound…', 'Görüntü ve ses birleştiriliyor…');
+  /// Notes are saved as codes; older downloads saved the sentence itself.
+  static String note(String code) => switch (code) {
+    'videoonly' => videoOnly,
+    'audioapart' => _t('Sound saved as a separate file next to it', 'Ses yanına ayrı dosya olarak kaydedildi'),
+    _ => code,
+  };
   static String get videoOnly => _t('video only, sound is separate', 'yalnız görüntü, ses ayrı');
   static String get notALink => _t('This is not a web link.', 'Bu bir web bağlantısı değil.');
   static String get checkFailed => _t('Could not reach the file', 'Dosyaya ulaşılamadı');

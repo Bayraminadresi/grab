@@ -24,8 +24,10 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<String>? _links;
-  String? _clipLink;
-  String? _dismissedClip;
+
+  void _onClip() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
@@ -38,31 +40,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final first = await bridge.ready();
         if (first != null) _openLink(first);
       }
-      _checkClipboard();
+      clips.check();
     });
+    clips.addListener(_onClip);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    clips.removeListener(_onClip);
     _links?.cancel();
     super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _checkClipboard();
-  }
-
-  /// Android lets an app read the clipboard only while it is on screen,
-  /// so we look each time the app comes back.
-  Future<void> _checkClipboard() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final m = RegExp(r'https?://\S+').firstMatch(data?.text ?? '');
-    final link = m?.group(0);
-    final known = link != null && manager.tasks.any((t) => t.url == link);
-    if (!mounted) return;
-    setState(() => _clipLink = link == null || known || link == _dismissedClip ? null : link);
   }
 
   void _openLink(String url) {
@@ -118,21 +106,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final tasks = manager.tasks;
           return CustomScrollView(
             slivers: [
-              if (_clipLink != null)
+              if (clips.link != null)
                 SliverToBoxAdapter(child: _ClipboardBanner(
-                  link: _clipLink!,
-                  onDownload: () {
-                    final l = _clipLink!;
-                    setState(() {
-                      _dismissedClip = l;
-                      _clipLink = null;
-                    });
-                    showAddLink(context, url: l);
-                  },
-                  onDismiss: () => setState(() {
-                    _dismissedClip = _clipLink;
-                    _clipLink = null;
-                  }),
+                  link: clips.link!,
+                  onDownload: clips.download,
+                  onDismiss: clips.dismiss,
                 )),
               if (tasks.isEmpty)
                 const SliverFillRemaining(hasScrollBody: false, child: _Empty())
@@ -217,7 +195,7 @@ class _Empty extends StatelessWidget {
 
 IconData _iconFor(DownloadTask t) {
   final m = mimeFor(t) ?? '';
-  if (t.kind == TaskKind.hls || m.startsWith('video/')) return Icons.movie_outlined;
+  if (t.kind != TaskKind.file && !m.startsWith('audio/') || m.startsWith('video/')) return Icons.movie_outlined;
   if (m.startsWith('audio/')) return Icons.music_note_outlined;
   if (m.startsWith('image/')) return Icons.image_outlined;
   if (m == 'application/pdf') return Icons.picture_as_pdf_outlined;
@@ -235,7 +213,8 @@ class TaskTile extends StatelessWidget {
     final parts = <String>[];
     switch (t.status) {
       case TaskStatus.running:
-        if (t.kind == TaskKind.hls) {
+        if (t.merging) return S.merging;
+        if (t.kind != TaskKind.file) {
           parts.add(S.pieces(t.hlsDone, t.hlsTotal));
           parts.add(formatBytes(t.received));
         } else {
@@ -252,7 +231,7 @@ class TaskTile extends StatelessWidget {
         if (t.received > 0) parts.add(formatBytes(t.received));
       case TaskStatus.paused:
         parts.add(S.paused);
-        if (t.kind == TaskKind.hls && t.hlsTotal > 0) {
+        if (t.kind != TaskKind.file && t.hlsTotal > 0) {
           parts.add(S.pieces(t.hlsDone, t.hlsTotal));
         } else if (t.total > 0) {
           parts.add('${formatBytes(t.received)} / ${formatBytes(t.total)}');
@@ -316,7 +295,7 @@ class TaskTile extends StatelessWidget {
                   children: [
                     Text(t.fileName, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
                     if (t.note != null)
-                      Text(t.note!, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.tertiary)),
+                      Text(S.note(t.note!), style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.tertiary)),
                     if (t.status != TaskStatus.completed) ...[
                       const SizedBox(height: 8),
                       LinearProgressIndicator(

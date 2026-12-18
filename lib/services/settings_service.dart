@@ -15,6 +15,12 @@ class SettingsService extends ChangeNotifier {
   /// Bytes per second, 0 = no limit.
   int speedLimit = 0;
 
+  /// Offer links copied in other apps.
+  bool askClipboard = true;
+
+  /// Time of the last copy already looked at (ms).
+  int lastClip = 0;
+
   Future<void> load() async {
     _p = await SharedPreferences.getInstance();
     final l = _p.getString('lang');
@@ -24,6 +30,19 @@ class SettingsService extends ChangeNotifier {
     connections = _p.getInt('connections') ?? 8;
     parallel = _p.getInt('parallel') ?? 3;
     speedLimit = _p.getInt('speedLimit') ?? 0;
+    askClipboard = _p.getBool('askClipboard') ?? true;
+    lastClip = _p.getInt('lastClip') ?? 0;
+  }
+
+  Future<void> setAskClipboard(bool v) async {
+    askClipboard = v;
+    await _p.setBool('askClipboard', v);
+    notifyListeners();
+  }
+
+  Future<void> setLastClip(int v) async {
+    lastClip = v;
+    await _p.setInt('lastClip', v);
   }
 
   Future<void> setLang(AppLang v) async {

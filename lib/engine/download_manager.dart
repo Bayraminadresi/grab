@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'dash.dart';
 import 'file_downloader.dart';
 import 'hls.dart';
 import 'http_util.dart';
@@ -39,6 +40,10 @@ class DownloadManager extends ChangeNotifier {
   final List<DownloadTask> tasks = [];
   final HttpClient client = newHttpClient();
   final RateLimiter limiter = RateLimiter();
+
+  /// Copies downloaded streams into MP4 (Android's MediaMuxer). Null in
+  /// tests: then streams stay .ts and separate sound stays a separate file.
+  Future<String?> Function(String video, String? audio, String out)? muxer;
 
   int connections = 8;
   int maxConcurrent = 3;
@@ -158,7 +163,8 @@ class DownloadManager extends ChangeNotifier {
     return t;
   }
 
-  /// Add an HLS video. [mediaUrl] is the playlist of the chosen quality.
+  /// Add an HLS video. [mediaUrl] is the playlist of the chosen quality,
+  /// [audioUrl] its separate sound playlist, if any.
   DownloadTask addHls({
     required String mediaUrl,
     required String dir,
@@ -166,20 +172,70 @@ class DownloadManager extends ChangeNotifier {
     Map<String, String> headers = const {},
     bool fmp4 = false,
     bool subtitle = false,
+    String? audioUrl,
     String? note,
   }) {
-    var name = sanitizeFileName(fileName);
-    final ext = subtitle ? '.vtt' : (fmp4 ? '.mp4' : '.ts');
-    name = stripMediaExt(name);
-    name = uniqueFileName(dir, '$name$ext', taken: _takenNames(dir));
+    final ext = subtitle ? 'vtt' : (muxer != null || fmp4 ? 'mp4' : 'ts');
+    return _addStream(
+      url: mediaUrl,
+      kind: TaskKind.hls,
+      dir: dir,
+      name: '${stripMediaExt(sanitizeFileName(fileName))}.$ext',
+      headers: headers,
+      mime: subtitle ? 'text/vtt' : (ext == 'mp4' ? 'video/mp4' : 'video/mp2t'),
+      audioUrl: audioUrl,
+      note: note ?? (audioUrl != null && muxer == null ? 'videoonly' : null),
+    );
+  }
+
+  /// Add a DASH video: picture track [rep] and sound track [audioRep] of the
+  /// manifest [mpdUrl]. Sound alone when [rep] is a sound track.
+  DownloadTask addDash({
+    required String mpdUrl,
+    required String dir,
+    required String fileName,
+    required String rep,
+    String? audioRep,
+    bool audioOnly = false,
+    Map<String, String> headers = const {},
+  }) {
+    final ext = audioOnly ? 'm4a' : 'mp4';
+    return _addStream(
+      url: mpdUrl,
+      kind: TaskKind.dash,
+      dir: dir,
+      name: '${stripMediaExt(sanitizeFileName(fileName))}.$ext',
+      headers: headers,
+      mime: audioOnly ? 'audio/mp4' : 'video/mp4',
+      rep: rep,
+      audioRep: audioOnly ? null : audioRep,
+      note: !audioOnly && audioRep != null && muxer == null ? 'videoonly' : null,
+    );
+  }
+
+  DownloadTask _addStream({
+    required String url,
+    required TaskKind kind,
+    required String dir,
+    required String name,
+    required Map<String, String> headers,
+    required String mime,
+    String? audioUrl,
+    String? rep,
+    String? audioRep,
+    String? note,
+  }) {
     final t = DownloadTask(
       id: _newId(),
-      url: mediaUrl,
-      fileName: name,
+      url: url,
+      fileName: uniqueFileName(dir, name, taken: _takenNames(dir)),
       dir: dir,
-      kind: TaskKind.hls,
+      kind: kind,
       headers: headers,
-      mime: subtitle ? 'text/vtt' : (fmp4 ? 'video/mp4' : 'video/mp2t'),
+      mime: mime,
+      audioUrl: audioUrl,
+      rep: rep,
+      audioRep: audioRep,
       note: note,
     );
     tasks.insert(0, t);
@@ -337,7 +393,7 @@ class DownloadManager extends ChangeNotifier {
 
   Future<bool> _runOnce(DownloadTask t, _Job job) {
     void onBytes(int n) => _tickBytes[t.id] = (_tickBytes[t.id] ?? 0) + n;
-    if (t.kind == TaskKind.hls) {
+    if (t.kind != TaskKind.file) {
       final d = HlsDownloader(
         task: t,
         client: client,
@@ -345,6 +401,7 @@ class DownloadManager extends ChangeNotifier {
         connections: connections,
         workDir: Directory('${workRoot.path}/${t.id}'),
         onBytes: onBytes,
+        muxer: muxer,
       );
       job.onCancel = d.cancel;
       if (job.cancelled) d.cancel();
@@ -463,6 +520,7 @@ class _Job {
 String describeError(Object e) {
   if (e is HttpStatusError) return 'http:${e.code}';
   if (e is HlsError) return e.code;
+  if (e is DashError) return e.code;
   if (e is RestartNeeded) return 'changed';
   if (e is FileSystemException) {
     final code = e.osError?.errorCode;

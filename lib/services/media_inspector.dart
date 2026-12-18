@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
+import '../engine/dash.dart';
 import '../engine/hls.dart';
 import '../engine/http_util.dart';
 import '../engine/video_size.dart';
@@ -42,9 +44,38 @@ Future<MediaInfo> inspectMedia(
   HttpClient client,
   String url, {
   required bool hls,
+  bool dash = false,
   Map<String, String> headers = const {},
 }) async {
   final info = MediaInfo();
+  if (dash) {
+    final m = await loadDash(client, url, headers);
+    info.seconds = m.duration;
+    info.heights = ({for (final v in m.videos) if (min(v.width, v.height) > 0) min(v.width, v.height)}.toList()
+      ..sort((a, b) => b - a));
+    info.qualities = info.heights.length;
+    if (m.videos.isNotEmpty) {
+      final best = m.videos.first;
+      final s = min(best.width, best.height);
+      if (s > 0) info.resolution = '${s}p';
+      info.size = estimateDashSize(best, m.bestAudio, m.duration);
+    } else if (m.audios.isNotEmpty) {
+      info.size = estimateDashSize(m.audios.first, null, m.duration);
+    }
+    info.approx = true;
+    // The tracks' own files are part of this video, not videos of their own.
+    info.parts = {
+      for (final r in [...m.videos, ...m.audios]) ...[
+        if (r.source.single != null) r.source.single.toString(),
+        if (r.source.init != null) r.source.init.toString(),
+      ],
+    };
+    info.subtitles = [
+      for (final t in m.texts)
+        HlsSubtitle(uri: t.singleFile!, name: t.label ?? t.lang ?? 'Subtitle', language: t.lang),
+    ];
+    return info;
+  }
   if (!hls) {
     final p = await probe(client, url, headers);
     info.size = p.total;
