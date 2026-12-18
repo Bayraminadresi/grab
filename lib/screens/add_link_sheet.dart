@@ -82,6 +82,20 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
     return path.endsWith('.m3u8') || path.endsWith('.m3u');
   }
 
+  /// Many sites hide playlists behind .txt, .png or no extension. A
+  /// playlist always starts with "#EXTM3U", so look at the first bytes.
+  Future<bool> _startsLikePlaylist(String url, ProbeResult info) async {
+    final m = info.mime ?? '';
+    if (m.startsWith('video/') || m.startsWith('audio/') || m.contains('zip')) return false;
+    if (info.total > 5 * 1024 * 1024) return false;
+    try {
+      final b = await fetchBytes(manager.client, Uri.parse(url), widget.headers, offset: 0, length: 64);
+      return String.fromCharCodes(b.take(7)) == '#EXTM3U';
+    } catch (_) {
+      return false;
+    }
+  }
+
   String _baseName(String name) {
     final dot = name.lastIndexOf('.');
     return dot > 0 ? name.substring(0, dot) : name;
@@ -107,7 +121,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
       var hls = _looksHls(url);
       if (!hls) {
         info = await probe(manager.client, url, widget.headers);
-        hls = info.isHls;
+        hls = info.isHls || await _startsLikePlaylist(url, info);
       }
       if (id != _check || !mounted) return;
       if (hls) {

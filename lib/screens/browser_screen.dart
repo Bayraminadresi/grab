@@ -1,44 +1,12 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/media_sniffer.dart';
 import '../strings.dart';
 import 'add_link_sheet.dart';
-
-/// A video or audio file the page loaded.
-class FoundMedia {
-  FoundMedia(this.url, this.pageUrl, this.isHls);
-  final String url;
-  final String pageUrl;
-  final bool isHls;
-
-  String get label {
-    final u = Uri.tryParse(url);
-    final seg = u?.pathSegments.where((s) => s.isNotEmpty).toList() ?? const [];
-    return seg.isEmpty ? url : Uri.decodeComponent(seg.last);
-  }
-
-  String get host => Uri.tryParse(url)?.host ?? '';
-}
-
-const _mediaExt = ['.mp4', '.m4v', '.webm', '.mkv', '.mov', '.mp3', '.m4a', '.ogg', '.flac', '.wav'];
-
-/// Decides from a URL whether it is a whole media file or an HLS playlist.
-/// Pieces of a stream (.ts, .m4s) and ranged chunks are left out: alone they
-/// are only a few seconds of video.
-FoundMedia? classifyMedia(String url, String pageUrl) {
-  final u = Uri.tryParse(url);
-  if (u == null || !(u.scheme == 'http' || u.scheme == 'https')) return null;
-  final path = u.path.toLowerCase();
-  if (path.endsWith('.m3u8')) return FoundMedia(url, pageUrl, true);
-  if (u.host.contains('googlevideo.com')) return null; // YouTube: split streams
-  if (u.queryParameters.containsKey('range') || u.queryParameters.containsKey('bytestart')) return null;
-  for (final e in _mediaExt) {
-    if (path.endsWith(e)) return FoundMedia(url, pageUrl, false);
-  }
-  return null;
-}
 
 class BrowserScreen extends StatefulWidget {
   const BrowserScreen({super.key, this.initialUrl});
@@ -88,10 +56,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _focus.unfocus();
   }
 
-  void _add(String url) {
-    final m = classifyMedia(url, _pageUrl);
-    if (m == null || _found.containsKey(url)) return;
-    setState(() => _found[url] = m);
+  void _add(String url, {String? page, Map<String, String> headers = const {}, bool hls = false}) {
+    if (_found.containsKey(url)) {
+      // Keep a "guessed" entry until we learn more.
+      if (!hls || _found[url]!.isHls) return;
+    }
+    var m = classifyRequest(url, page ?? _pageUrl, headers: headers);
+    if (hls) {
+      // The answer started with #EXTM3U: a playlist, whatever the URL says.
+      m = FoundMedia(url: url, pageUrl: page ?? _pageUrl, isHls: true, headers: m?.headers ?? headers);
+    }
+    if (m == null || !mounted) return;
+    final found = m;
+    setState(() => _found[url] = found);
   }
 
   Future<void> _scan() async {
@@ -118,7 +95,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   Future<void> _download(FoundMedia m) async {
-    final headers = await _headersFor(m.url, m.pageUrl);
+    _userAgent ??= await _web?.evaluateJavascript(source: 'navigator.userAgent') as String?;
+    final cookies = await CookieManager.instance().getCookies(url: WebUri(m.url));
+    final headers = downloadHeaders(
+      m,
+      userAgent: _userAgent,
+      cookies: cookies.map((c) => '${c.name}=${c.value}').join('; '),
+    );
     if (!mounted) return;
     await showAddLink(context, url: m.url, headers: headers);
   }
@@ -214,15 +197,44 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ),
         body: InAppWebView(
           initialUrlRequest: URLRequest(url: WebUri(widget.initialUrl ?? _home)),
+          initialUserScripts: UnmodifiableListView([
+            UserScript(
+              source: sniffScript,
+              injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+              forMainFrameOnly: false,
+            ),
+          ]),
           initialSettings: InAppWebViewSettings(
             useOnLoadResource: true,
+            useShouldInterceptRequest: true,
             useOnDownloadStart: true,
             javaScriptEnabled: true,
             mediaPlaybackRequiresUserGesture: true,
             supportMultipleWindows: false,
             allowsInlineMediaPlayback: true,
           ),
-          onWebViewCreated: (c) => _web = c,
+          onWebViewCreated: (c) {
+            _web = c;
+            c.addJavaScriptHandler(
+              handlerName: 'grabMedia',
+              callback: (args) {
+                if (args.isEmpty || args.first is! Map) return null;
+                final a = args.first as Map;
+                final url = a['url'] as String?;
+                if (url != null) _add(url, page: a['page'] as String?, hls: a['hls'] == true);
+                return null;
+              },
+            );
+          },
+          // Sees every request of every frame, including players in iframes.
+          shouldInterceptRequest: (c, req) async {
+            final url = req.url.toString();
+            final headers = req.headers ?? const <String, String>{};
+            if (classifyRequest(url, _pageUrl, headers: headers) != null) {
+              _add(url, headers: headers);
+            }
+            return null;
+          },
           onLoadStart: (c, url) {
             final u = url?.toString() ?? '';
             setState(() {

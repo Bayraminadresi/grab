@@ -94,7 +94,9 @@ class DownloadManager extends ChangeNotifier {
       _saveAgain = true;
       return _saving;
     }
-    _saving = _write();
+    _saving = _write().catchError((Object _) {
+      // A failed save is retried on the next change; never crash for it.
+    });
     try {
       await _saving;
     } finally {

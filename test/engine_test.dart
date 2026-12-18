@@ -300,6 +300,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(t.error, 'http:404');
+    await mgr.save();
     mgr.dispose();
   });
 
