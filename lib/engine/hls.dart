@@ -46,6 +46,19 @@ class HlsVariant {
   }
 }
 
+/// A subtitle track listed in a master playlist (EXT-X-MEDIA TYPE=SUBTITLES).
+class HlsSubtitle {
+  HlsSubtitle({required this.uri, required this.name, this.language});
+  final Uri uri;
+  final String name;
+  final String? language;
+
+  String get label {
+    final l = language;
+    return l == null || l.isEmpty || name.toLowerCase().contains(l.toLowerCase()) ? name : '$name ($l)';
+  }
+}
+
 class HlsKey {
   HlsKey({required this.method, this.uri, this.iv});
   final String method;
@@ -96,13 +109,25 @@ class HlsMedia {
 
   bool get hasUnsupportedKey =>
       segments.any((s) => s.key != null && s.key!.method != 'AES-128');
+
+  /// A subtitle playlist: its pieces are WebVTT files.
+  bool get isSubtitle =>
+      segments.isNotEmpty &&
+      segments.every((s) {
+        final p = s.uri.path.toLowerCase();
+        return p.endsWith('.vtt') || p.endsWith('.webvtt');
+      });
 }
 
 class HlsPlaylist {
-  HlsPlaylist.master(this.variants) : media = null;
-  HlsPlaylist.media(this.media) : variants = const [];
+  HlsPlaylist.master(this.variants, [this.subtitles = const [], this.audio = const []]) : media = null;
+  HlsPlaylist.media(this.media) : variants = const [], subtitles = const [], audio = const [];
 
   final List<HlsVariant> variants;
+  final List<HlsSubtitle> subtitles;
+
+  /// Separate sound playlists (EXT-X-MEDIA TYPE=AUDIO).
+  final List<Uri> audio;
   final HlsMedia? media;
 
   bool get isMaster => media == null;
@@ -168,11 +193,20 @@ HlsPlaylist parsePlaylist(String text, Uri base) {
     }
     // Audio groups that are only labels (no URI) are muxed into the video.
     final audioWithUri = <String>{};
+    final subtitles = <HlsSubtitle>[];
+    final audio = <Uri>[];
     for (final l in lines) {
       if (!l.startsWith('#EXT-X-MEDIA:')) continue;
       final a = parseAttributes(l.substring(l.indexOf(':') + 1));
       if (a['TYPE'] == 'AUDIO' && a['URI'] != null && a['GROUP-ID'] != null) {
         audioWithUri.add(a['GROUP-ID']!);
+        audio.add(base.resolve(a['URI']!));
+      }
+      if (a['TYPE'] == 'SUBTITLES' && a['URI'] != null) {
+        final uri = base.resolve(a['URI']!);
+        if (!subtitles.any((x) => x.uri == uri)) {
+          subtitles.add(HlsSubtitle(uri: uri, name: a['NAME'] ?? a['LANGUAGE'] ?? 'Subtitle', language: a['LANGUAGE']));
+        }
       }
     }
     final cleaned = [
@@ -184,7 +218,7 @@ HlsPlaylist parsePlaylist(String text, Uri base) {
           audioGroup: audioWithUri.contains(v.audioGroup) ? v.audioGroup : null,
         ),
     ]..sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
-    return HlsPlaylist.master(cleaned);
+    return HlsPlaylist.master(cleaned, subtitles, audio);
   }
 
   var seq = 0;
@@ -257,6 +291,34 @@ HlsPlaylist parsePlaylist(String text, Uri base) {
       initLength: initLength,
     ),
   );
+}
+
+/// Rough size of a quality: bit rate × length. Shown with "~".
+int estimateHlsSize(HlsVariant v, double seconds) =>
+    v.bandwidth <= 0 || seconds <= 0 ? -1 : (v.bandwidth * seconds / 8).round();
+
+/// Joins WebVTT pieces into one file: one header, then all cues in order.
+String mergeWebVtt(List<String> parts) {
+  final out = StringBuffer('WEBVTT\n\n');
+  final seen = <String>{};
+  for (final raw in parts) {
+    final text = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    // Cues are blocks separated by blank lines; the header block and
+    // X-TIMESTAMP-MAP / STYLE / NOTE blocks are not cues.
+    for (final block in text.split(RegExp(r'\n\s*\n'))) {
+      final b = block.trim();
+      if (b.isEmpty || !b.contains('-->')) continue;
+      var cue = b;
+      if (b.startsWith('WEBVTT') || b.startsWith('NOTE') || b.startsWith('STYLE')) {
+        // A header block that also holds the first cue: keep only the cue.
+        final lines = b.split('\n');
+        cue = lines.sublist(lines.indexWhere((l) => l.contains('-->'))).join('\n');
+      }
+      // Pieces often repeat the cue that crosses their border.
+      if (seen.add(cue)) out.write('$cue\n\n');
+    }
+  }
+  return out.toString();
 }
 
 class HlsError implements Exception {
@@ -461,6 +523,19 @@ class HlsDownloader {
     // Join: [init piece] + every piece in order → the .part file.
     final out = File(task.partPath);
     await out.parent.create(recursive: true);
+    if (media.isSubtitle || task.mime == 'text/vtt') {
+      final texts = [
+        for (var i = 0; i < pieces.length; i++)
+          utf8.decode(await File(pieceName(i)).readAsBytes(), allowMalformed: true),
+      ];
+      await out.writeAsString(mergeWebVtt(texts), flush: true);
+      task.total = await out.length();
+      task.received = task.total;
+      try {
+        await workDir.delete(recursive: true);
+      } catch (_) {}
+      return true;
+    }
     final sink = out.openWrite();
     try {
       if (media.initUri != null) {

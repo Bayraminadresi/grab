@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/hls.dart';
 import '../engine/http_util.dart';
 import '../main.dart';
+import '../services/media_inspector.dart';
 import '../strings.dart';
 
 /// Opens the "add a download" sheet. [headers] carry the browser's
@@ -47,6 +48,8 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
   List<HlsVariant> _variants = const [];
   HlsVariant? _variant;
   HlsMedia? _media; // when the link is already a media playlist
+  double _seconds = 0; // length of a master playlist's video, for sizes
+  int _mediaSize = -1; // estimated size of a media playlist
   bool _busy = false;
   int _check = 0;
 
@@ -96,10 +99,9 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
     }
   }
 
-  String _baseName(String name) {
-    final dot = name.lastIndexOf('.');
-    return dot > 0 ? name.substring(0, dot) : name;
-  }
+  String _baseName(String name) => stripMediaExt(name);
+
+  bool get _isSubtitle => _media?.isSubtitle ?? false;
 
   Future<void> _probe() async {
     final url = _url.text.trim();
@@ -134,6 +136,8 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
             : name));
         setState(() {
           _stage = _Stage.hls;
+          _seconds = 0;
+          _mediaSize = -1;
           if (pl.isMaster) {
             _variants = pl.variants;
             _variant = pl.variants.isEmpty ? null : pl.variants.first;
@@ -143,6 +147,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
             _media = pl.media;
           }
         });
+        _sizes(pl, id);
         if (pl.isMaster && pl.variants.isEmpty) _fail(S.error('empty'));
         if (!pl.isMaster && !pl.media!.endList) _fail(S.error('live'));
         if (!pl.isMaster && pl.media!.hasUnsupportedKey) _fail(S.error('drm'));
@@ -202,6 +207,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
           fileName: _name.text.trim().isEmpty ? 'video' : _name.text.trim(),
           headers: widget.headers,
           fmp4: media.isFmp4,
+          subtitle: media.isSubtitle,
           note: note,
         );
       }
@@ -211,6 +217,21 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
       setState(() => _busy = false);
       _fail(e is HlsError ? S.error(e.code) : '${S.checkFailed}: ${S.error(_code(e))}');
     }
+  }
+
+  /// Length of the video (from the best quality) so every quality can show
+  /// its size; for a media playlist, the size from its first piece.
+  Future<void> _sizes(HlsPlaylist pl, int id) async {
+    try {
+      if (pl.isMaster) {
+        if (pl.variants.isEmpty) return;
+        final m = (await loadPlaylist(manager.client, pl.variants.first.uri.toString(), widget.headers)).media;
+        if (m != null && id == _check && mounted) setState(() => _seconds = m.duration);
+      } else {
+        final size = await estimateMediaSize(manager.client, pl.media!, widget.headers);
+        if (id == _check && mounted) setState(() => _mediaSize = size);
+      }
+    } catch (_) {}
   }
 
   @override
@@ -263,7 +284,7 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
                 decoration: InputDecoration(
                   labelText: S.fileName,
                   border: const OutlineInputBorder(),
-                  suffixText: _stage == _Stage.hls ? '.ts / .mp4' : null,
+                  suffixText: _stage == _Stage.hls ? (_isSubtitle ? '.vtt' : '.ts / .mp4') : null,
                 ),
               ),
               const SizedBox(height: 12),
@@ -279,10 +300,11 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
               ]),
             ],
             if (_stage == _Stage.hls) ...[
-              Text(S.hlsVideo, style: muted),
+              Text(_isSubtitle ? S.subtitle : S.hlsVideo, style: muted),
               if (_media != null) ...[
                 const SizedBox(height: 4),
                 Text(S.duration(formatDuration(_media!.duration.round())), style: muted),
+                if (_mediaSize > 0) Text('${S.size}: ~${formatBytes(_mediaSize)}', style: muted),
               ],
               if (_variants.isNotEmpty) ...[
                 const SizedBox(height: 12),
@@ -297,6 +319,10 @@ class _AddLinkSheetState extends State<AddLinkSheet> {
                           value: v,
                           contentPadding: EdgeInsets.zero,
                           title: Text(v.label),
+                          secondary: _seconds > 0 && v.bandwidth > 0
+                              ? Text('~${formatBytes(estimateHlsSize(v, _seconds))}',
+                                  style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600))
+                              : null,
                           subtitle: v.audioGroup != null ? Text(S.videoOnly) : null,
                         ),
                     ],

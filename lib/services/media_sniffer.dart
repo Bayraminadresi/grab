@@ -20,6 +20,8 @@ class FoundMedia {
     required this.isHls,
     this.headers = const {},
     this.guessed = false,
+    this.isSubtitle = false,
+    this.name,
   });
 
   final String url;
@@ -35,15 +37,31 @@ class FoundMedia {
   /// shown.
   final bool guessed;
 
+  /// A subtitle file or subtitle playlist, not a video.
+  bool isSubtitle;
+
+  /// Name given by the playlist (for example the subtitle language).
+  String? name;
+
   /// Title of the page, a better name than "index.m3u8".
   String? title;
+
+  /// "1080p · ~1.2 GB", "245 MB", … filled in after a quick check.
+  String? detail;
+
+  /// The quick check is done (or running).
+  bool inspected = false;
+
+  /// Size found by the check, for sorting (-1 unknown).
+  int bytes = -1;
 
   /// What to show in the list.
   String get displayName {
     final l = label;
     final hasExt = RegExp(r'\.[A-Za-z0-9]{2,4}$').hasMatch(l);
+    if (name != null && name!.isNotEmpty) return name!;
     final t = title?.trim();
-    if (t != null && t.isNotEmpty && (isHls || !hasExt || l.length > 60)) return t;
+    if (!isSubtitle && t != null && t.isNotEmpty && (isHls || !hasExt || l.length > 60)) return t;
     return l;
   }
 
@@ -66,11 +84,17 @@ const _mediaExt = ['mp4', 'm4v', 'webm', 'mkv', 'mov', 'mp3', 'm4a', 'ogg', 'oga
 // Pieces of a stream: alone they are only a few seconds.
 const _pieceExt = ['ts', 'm4s', 'cmfv', 'cmfa', 'fmp4'];
 
+final _numberedPiece = RegExp(
+  r'^(file)?(sequence|segment|seg|chunk|frag|fragment|part|media|piece)[-_]?\d+\.(aac|ac3|ec3|mp3|m4a|mp4|m4v|webm|vtt|webvtt)$',
+);
+
 const _notMediaExt = [
   'js', 'mjs', 'css', 'json', 'html', 'htm', 'xml', 'svg', 'png', 'jpg', 'jpeg', 'gif',
-  'webp', 'avif', 'ico', 'bmp', 'woff', 'woff2', 'ttf', 'otf', 'eot', 'wasm', 'vtt', 'srt',
+  'webp', 'avif', 'ico', 'bmp', 'woff', 'woff2', 'ttf', 'otf', 'eot', 'wasm',
   'mpd', 'key', 'php',
 ];
+
+const subtitleExt = ['vtt', 'webvtt', 'srt', 'ass', 'ssa', 'ttml', 'dfxp', 'sbv'];
 
 String _ext(String path) {
   final last = path.split('/').last;
@@ -99,6 +123,13 @@ FoundMedia? classifyRequest(
 
   if (ext == 'm3u8' || ext == 'm3u' || path.contains('.m3u8/')) {
     return FoundMedia(url: url, pageUrl: pageUrl, isHls: true, headers: headers);
+  }
+  final file = path.substring(path.lastIndexOf('/') + 1);
+  // Numbered pieces of a stream: fileSequence12.aac, seg-3.mp4, chunk_7.vtt…
+  // The playlist that lists them is found as .m3u8.
+  if (_numberedPiece.hasMatch(file)) return null;
+  if (subtitleExt.contains(ext)) {
+    return FoundMedia(url: url, pageUrl: pageUrl, isHls: false, headers: headers, isSubtitle: true);
   }
   if (_pieceExt.contains(ext)) return null;
   // Images, scripts and fonts are never the video, even when their path

@@ -9,7 +9,7 @@ class S {
   static String _t(String en, String tr) => lang == AppLang.tr ? tr : en;
 
   static const String appName = 'Grab';
-  static const String appVersion = '1.0.2';
+  static const String appVersion = '1.1.0';
   static const String license = 'MIT';
   static const String githubUrl = 'https://github.com/Bayraminadresi/grab';
 
@@ -132,6 +132,26 @@ class S {
     'Sitenin koruduğu (DRM) ya da blob: olarak oynattığı videolar kaydedilemez.',
   );
   static String get downloadFile => _t('Download this file?', 'Bu dosya indirilsin mi?');
+  static String get back => _t('Back', 'Geri');
+  static String get forward => _t('Forward', 'İleri');
+  static String get reload => _t('Reload', 'Yenile');
+  static String get stop => _t('Stop', 'Durdur');
+  static String get home => _t('Start page', 'Başlangıç sayfası');
+  static String get clear => _t('Clear', 'Temizle');
+  static String get tabs => _t('Tabs', 'Sekmeler');
+  static String tabsCount(int n) => _t('$n tabs', '$n sekme');
+  static String get newTab => _t('New tab', 'Yeni sekme');
+  static String get closeTab => _t('Close tab', 'Sekmeyi kapat');
+  static String get startHint => _t(
+    'Search with DuckDuckGo or type a link. Open a page with a video, play it, then tap Videos.',
+    'DuckDuckGo ile ara ya da bağlantı yaz. Video olan sayfayı aç, videoyu oynat, sonra Video düğmesine dokun.',
+  );
+  static String get videos => _t('Videos', 'Videolar');
+  static String upTo(String best, int n) => _t('Up to $best ($n qualities)', '$best\'ye kadar ($n kalite)');
+  static String get subtitles => _t('Subtitles', 'Altyazılar');
+  static String get subtitle => _t('Subtitle', 'Altyazı');
+  static String get subtitleInVideo => _t('Listed with the video', 'Videoyla birlikte listelenen');
+  static String get checkingSize => _t('Checking size…', 'Boyut bakılıyor…');
 
   // Settings
   static String get theme => _t('Theme', 'Tema');

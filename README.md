@@ -15,6 +15,9 @@ Grab splits each file into parts and downloads the parts at the same time over s
 - **Faster downloads**: up to 16 connections per file. When one part finishes early, it takes over half of the slowest part, so no connection waits near the end.
 - **Pause and continue**: every part remembers how far it got. If the file changed on the server, the app notices and starts it again instead of making a broken file.
 - **Videos from web pages**: open the built-in browser, play the video, and tap *videos* to see what the page loaded. MP4, WebM and MP3 files download as they are; HLS streams (`.m3u8`) let you choose the quality, and their pieces are downloaded, decrypted (AES-128) and joined into one file.
+- **Subtitles**: subtitle files and the subtitle tracks of HLS videos are listed under the videos and saved as one `.vtt` file.
+- **Size before you download**: every found video shows its quality, length and (estimated) size; each HLS quality shows its own size.
+- **Tabs**: the browser has tabs (top right), a plain start page and an address bar you can edit; searches go to DuckDuckGo.
 - **Add links from anywhere**: paste a link, *Share → Grab* from another app, or let the app offer the link on your clipboard.
 - **Queue and speed limit**: choose how many downloads run at the same time and cap the speed.
 - **Runs in the background** with progress in the notification shade; you can close the app.

@@ -244,3 +244,16 @@ class RateLimiter {
     }
   }
 }
+
+const _mediaExt = {
+  'm3u8', 'm3u', 'ts', 'mp4', 'm4v', 'mkv', 'webm', 'mov', 'vtt', 'webvtt', 'srt',
+  'mp3', 'm4a', 'aac',
+};
+
+/// "film.mp4" → "film", but "hls.js demo" stays: only a real media
+/// extension is removed, a dot inside a title is kept.
+String stripMediaExt(String name) {
+  final dot = name.lastIndexOf('.');
+  if (dot <= 0) return name;
+  return _mediaExt.contains(name.substring(dot + 1).toLowerCase()) ? name.substring(0, dot) : name;
+}

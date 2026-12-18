@@ -165,12 +165,12 @@ class DownloadManager extends ChangeNotifier {
     required String fileName,
     Map<String, String> headers = const {},
     bool fmp4 = false,
+    bool subtitle = false,
     String? note,
   }) {
     var name = sanitizeFileName(fileName);
-    final ext = fmp4 ? '.mp4' : '.ts';
-    final dot = name.lastIndexOf('.');
-    if (dot > 0) name = name.substring(0, dot);
+    final ext = subtitle ? '.vtt' : (fmp4 ? '.mp4' : '.ts');
+    name = stripMediaExt(name);
     name = uniqueFileName(dir, '$name$ext', taken: _takenNames(dir));
     final t = DownloadTask(
       id: _newId(),
@@ -179,7 +179,7 @@ class DownloadManager extends ChangeNotifier {
       dir: dir,
       kind: TaskKind.hls,
       headers: headers,
-      mime: fmp4 ? 'video/mp4' : 'video/mp2t',
+      mime: subtitle ? 'text/vtt' : (fmp4 ? 'video/mp4' : 'video/mp2t'),
       note: note,
     );
     tasks.insert(0, t);
