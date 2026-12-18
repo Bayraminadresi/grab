@@ -55,6 +55,9 @@ class FoundMedia {
   /// Size found by the check, for sorting (-1 unknown).
   int bytes = -1;
 
+  /// When the page asked for it; finds from before a video change are dropped.
+  final DateTime foundAt = DateTime.now();
+
   /// What to show in the list.
   String get displayName {
     final l = label;
@@ -272,6 +275,11 @@ const sniffScript = r'''
       });
     } catch(e) {}
   }
+  // A player that drops its video for another one empties the element:
+  // the old finds are no longer what the page shows.
+  document.addEventListener('emptied', function(){
+    try { window.flutter_inappwebview.callHandler('grabReset', {page: location.href}); } catch(e) {}
+  }, true);
   document.addEventListener('play', scan, true);
   document.addEventListener('loadedmetadata', scan, true);
 })();

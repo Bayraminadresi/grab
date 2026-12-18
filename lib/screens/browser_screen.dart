@@ -59,6 +59,20 @@ class BrowserTab extends ChangeNotifier {
   List<FoundMedia> get subtitles => found.values.where((m) => m.isSubtitle).toList();
 
   void changed() => notifyListeners();
+
+  /// The page shows something else now: forget what was found before.
+  /// Finds of the last few seconds stay, they belong to the new video.
+  void reset({bool keepRecent = false}) {
+    final since = DateTime.now().subtract(const Duration(seconds: 4));
+    found.removeWhere((_, m) => !keepRecent || m.foundAt.isBefore(since));
+    parts.clear();
+    checking.clear();
+    generation++;
+    notifyListeners();
+  }
+
+  /// Changes on every reset; work started before it is thrown away.
+  int generation = 0;
 }
 
 // Tabs live as long as the app: leaving the browser and coming back keeps
@@ -250,10 +264,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
   Future<void> _verify(BrowserTab tab, FoundMedia m) async {
     if (tab.checking.contains(m.url) || tab.checking.length > 8) return;
     tab.checking.add(m.url);
+    final gen = tab.generation;
     try {
       final headers = await _headersOf(tab, m);
       final bytes = await fetchBytes(manager.client, Uri.parse(m.url), headers, offset: 0, length: 512)
           .timeout(const Duration(seconds: 12));
+      if (gen != tab.generation && m.foundAt.isBefore(DateTime.now().subtract(const Duration(seconds: 4)))) return;
       switch (sniffBytes(bytes)) {
         case ContentKind.hls:
           _show(tab, FoundMedia(url: m.url, pageUrl: m.pageUrl, isHls: true, headers: m.headers));
@@ -293,6 +309,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       final headers = await _headersOf(tab, m);
       final info = await inspectMedia(manager.client, m.url, hls: m.isHls, headers: headers)
           .timeout(const Duration(seconds: 20));
+      if (tab.found[m.url] != m) return; // the page moved on
       if (info.isSubtitle) m.isSubtitle = true;
       m.detail = _detail(m, info);
       m.bytes = info.size;
@@ -328,12 +345,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   String _detail(FoundMedia m, MediaInfo info) {
     final parts = <String>[];
-    if (info.resolution != null) {
-      parts.add(info.qualities > 1 ? S.upTo(info.resolution!, info.qualities) : info.resolution!);
+    final many = info.heights.length > 1;
+    if (!many && info.resolution != null) parts.add(info.resolution!);
+    if (info.size > 0) {
+      final size = '${info.approx ? '~' : ''}${formatBytes(info.size)}';
+      parts.add(many ? '$size (${info.resolution})' : size);
     }
-    if (info.size > 0) parts.add('${info.approx ? '~' : ''}${formatBytes(info.size)}');
     if (info.seconds >= 1 && !m.isSubtitle) parts.add(formatDuration(info.seconds.round()));
-    return parts.join(' · ');
+    final line = parts.join(' · ');
+    if (!many) return line;
+    return '${S.qualitiesList(info.heights.map((h) => '${h}p').join(', '))}\n$line';
   }
 
   Future<void> _scan(BrowserTab tab) async {
@@ -423,6 +444,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
             return null;
           },
         );
+        c.addJavaScriptHandler(
+          handlerName: 'grabReset',
+          callback: (_) {
+            tab.reset(keepRecent: true);
+            if (mounted && tab == _tab) setState(() {});
+            return null;
+          },
+        );
       },
       // Sees every request of every frame, including players in iframes.
       shouldInterceptRequest: (c, req) async {
@@ -434,13 +463,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
         return null;
       },
       onLoadStart: (c, url) {
-        final u = url?.toString() ?? '';
-        if (Uri.tryParse(u)?.host != Uri.tryParse(tab.url)?.host) {
-          tab.found.clear();
-          tab.parts.clear();
-          tab.changed();
-        }
-        tab.url = u;
+        // A new page: only what this page loads is listed.
+        tab.reset();
+        tab.url = url?.toString() ?? '';
         if (mounted && tab == _tab) {
           _syncAddress();
           setState(() {});
@@ -458,7 +483,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
         await _scan(tab);
       },
       onUpdateVisitedHistory: (c, url, _) async {
-        tab.url = url?.toString() ?? tab.url;
+        final u = url?.toString() ?? tab.url;
+        // Sites that change the video without loading a new page (only the
+        // address changes): forget the old video. A new #part is the same page.
+        if (_withoutFragment(u) != _withoutFragment(tab.url)) tab.reset(keepRecent: true);
+        tab.url = u;
         if (mounted && tab == _tab) _syncAddress();
         await _history(tab, c);
       },
@@ -481,6 +510,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
         return DownloadStartResponse(handled: true);
       },
     );
+  }
+
+  static String _withoutFragment(String u) {
+    final i = u.indexOf('#');
+    return i < 0 ? u : u.substring(0, i);
   }
 
   Future<void> _history(BrowserTab tab, InAppWebViewController c) async {

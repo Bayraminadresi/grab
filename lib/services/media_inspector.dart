@@ -32,6 +32,9 @@ class MediaInfo {
 
   /// Number of qualities of a master playlist.
   int qualities = 0;
+
+  /// Picture heights of those qualities, biggest first.
+  List<int> heights = const [];
 }
 
 /// Look at [url] without downloading it: one or two small requests.
@@ -57,6 +60,7 @@ Future<MediaInfo> inspectMedia(
   if (pl.isMaster) {
     info.subtitles = pl.subtitles;
     // The same picture size is often listed again for other sound or codecs.
+    info.heights = ({for (final v in pl.variants) if (v.height > 0) v.height}.toList()..sort((a, b) => b - a));
     info.qualities = {for (final v in pl.variants) v.height}.length;
     info.parts = {
       for (final v in pl.variants) v.uri.toString(),

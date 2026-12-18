@@ -9,7 +9,7 @@ class S {
   static String _t(String en, String tr) => lang == AppLang.tr ? tr : en;
 
   static const String appName = 'Grab';
-  static const String appVersion = '1.1.1';
+  static const String appVersion = '1.1.2';
   static const String license = 'MIT';
   static const String githubUrl = 'https://github.com/Bayraminadresi/grab';
 
@@ -148,7 +148,7 @@ class S {
   );
   static String get videos => _t('Videos', 'Videolar');
   static String resolution(String p, String wh) => _t('Resolution: $p ($wh)', 'Çözünürlük: $p ($wh)');
-  static String upTo(String best, int n) => _t('Up to $best ($n qualities)', '$best\'ye kadar ($n kalite)');
+  static String qualitiesList(String list) => _t('Qualities: $list', 'Kaliteler: $list');
   static String get subtitles => _t('Subtitles', 'Altyazılar');
   static String get subtitle => _t('Subtitle', 'Altyazı');
   static String get subtitleInVideo => _t('Listed with the video', 'Videoyla birlikte listelenen');
