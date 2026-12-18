@@ -1,0 +1,477 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+
+import 'file_downloader.dart';
+import 'hls.dart';
+import 'http_util.dart';
+import 'models.dart';
+
+/// What the manager needs from the phone (notifications, the foreground
+/// service). Tests pass null.
+abstract class ManagerHost {
+  /// Keep the app alive and show progress in the notification shade.
+  Future<void> showProgress({
+    required int running,
+    required int percent,
+    required double speed,
+    required String firstName,
+  });
+  Future<void> hideProgress();
+  Future<void> completed(DownloadTask task);
+  Future<void> failed(DownloadTask task);
+}
+
+/// Keeps the list of downloads, runs a few at a time (the queue) and saves
+/// their state to [stateFile].
+class DownloadManager extends ChangeNotifier {
+  DownloadManager({required this.stateFile, required this.workRoot, this.host});
+
+  final File stateFile;
+
+  /// Temporary folder for HLS pieces (one sub-folder per download).
+  final Directory workRoot;
+  ManagerHost? host;
+
+  final List<DownloadTask> tasks = [];
+  final HttpClient client = newHttpClient();
+  final RateLimiter limiter = RateLimiter();
+
+  int connections = 8;
+  int maxConcurrent = 3;
+
+  int get speedLimit => limiter.bytesPerSecond;
+  set speedLimit(int v) => limiter.bytesPerSecond = v;
+
+  final Map<String, _Job> _jobs = {};
+  final Map<String, int> _tickBytes = {};
+  Timer? _ticker;
+  int _ticks = 0;
+  final Stopwatch _tickClock = Stopwatch();
+  int _id = 0;
+
+  DownloadTask? byId(String id) {
+    for (final t in tasks) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
+
+  int get runningCount => _jobs.length;
+
+  // ---------- saving ----------
+
+  Future<void> load() async {
+    tasks.clear();
+    try {
+      if (await stateFile.exists()) {
+        final list = jsonDecode(await stateFile.readAsString()) as List;
+        for (final e in list) {
+          final t = DownloadTask.fromJson(Map<String, dynamic>.from(e as Map));
+          // The app was closed while it ran: put it back in the queue.
+          if (t.status == TaskStatus.running) t.status = TaskStatus.queued;
+          tasks.add(t);
+        }
+      }
+    } catch (_) {
+      // A damaged file must not stop the app; keep a copy for inspection.
+      try {
+        await stateFile.copy('${stateFile.path}.broken');
+      } catch (_) {}
+    }
+    notifyListeners();
+    _pump();
+  }
+
+  Future<void>? _saving;
+  bool _saveAgain = false;
+
+  Future<void> save() async {
+    if (_saving != null) {
+      _saveAgain = true;
+      return _saving;
+    }
+    _saving = _write();
+    try {
+      await _saving;
+    } finally {
+      _saving = null;
+    }
+    if (_saveAgain) {
+      _saveAgain = false;
+      await save();
+    }
+  }
+
+  Future<void> _write() async {
+    await stateFile.parent.create(recursive: true);
+    final tmp = File('${stateFile.path}.tmp');
+    await tmp.writeAsString(jsonEncode(tasks.map((t) => t.toJson()).toList()));
+    await tmp.rename(stateFile.path);
+  }
+
+  // ---------- adding ----------
+
+  String _newId() =>
+      '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${(_id++).toRadixString(36)}';
+
+  Set<String> _takenNames(String dir) => {
+    for (final t in tasks)
+      if (t.dir == dir && t.status != TaskStatus.completed) t.fileName,
+  };
+
+  /// Add an ordinary file. [info] comes from [probe].
+  DownloadTask addFile({
+    required String url,
+    required ProbeResult info,
+    required String dir,
+    String? fileName,
+    Map<String, String> headers = const {},
+    bool start = true,
+  }) {
+    final name = uniqueFileName(
+      dir,
+      sanitizeFileName(fileName ?? info.fileName),
+      taken: _takenNames(dir),
+    );
+    final t = DownloadTask(
+      id: _newId(),
+      url: url,
+      fileName: name,
+      dir: dir,
+      headers: headers,
+      total: info.total,
+      resumable: info.ranges,
+      etag: info.etag,
+      lastModified: info.lastModified,
+      mime: info.mime,
+      status: start ? TaskStatus.queued : TaskStatus.paused,
+    );
+    tasks.insert(0, t);
+    _changed();
+    _pump();
+    return t;
+  }
+
+  /// Add an HLS video. [mediaUrl] is the playlist of the chosen quality.
+  DownloadTask addHls({
+    required String mediaUrl,
+    required String dir,
+    required String fileName,
+    Map<String, String> headers = const {},
+    bool fmp4 = false,
+    String? note,
+  }) {
+    var name = sanitizeFileName(fileName);
+    final ext = fmp4 ? '.mp4' : '.ts';
+    final dot = name.lastIndexOf('.');
+    if (dot > 0) name = name.substring(0, dot);
+    name = uniqueFileName(dir, '$name$ext', taken: _takenNames(dir));
+    final t = DownloadTask(
+      id: _newId(),
+      url: mediaUrl,
+      fileName: name,
+      dir: dir,
+      kind: TaskKind.hls,
+      headers: headers,
+      mime: fmp4 ? 'video/mp4' : 'video/mp2t',
+      note: note,
+    );
+    tasks.insert(0, t);
+    _changed();
+    _pump();
+    return t;
+  }
+
+  // ---------- controls ----------
+
+  void pause(String id) {
+    final t = byId(id);
+    if (t == null) return;
+    final job = _jobs[id];
+    if (job != null) {
+      job.pausing = true;
+      job.cancel();
+    } else if (t.status == TaskStatus.queued) {
+      t.status = TaskStatus.paused;
+      _changed();
+    }
+  }
+
+  void resume(String id) {
+    final t = byId(id);
+    if (t == null || _jobs.containsKey(id)) return;
+    if (t.status == TaskStatus.completed) return;
+    t.status = TaskStatus.queued;
+    t.error = null;
+    _changed();
+    _pump();
+  }
+
+  void pauseAll() {
+    for (final t in tasks) {
+      if (t.status == TaskStatus.running || t.status == TaskStatus.queued) {
+        pause(t.id);
+      }
+    }
+  }
+
+  void resumeAll() {
+    for (final t in tasks) {
+      if (t.status == TaskStatus.paused || t.status == TaskStatus.failed) {
+        t.status = TaskStatus.queued;
+        t.error = null;
+      }
+    }
+    _changed();
+    _pump();
+  }
+
+  /// Remove from the list. [deleteFile] also deletes the downloaded file;
+  /// an unfinished `.part` file is always deleted.
+  Future<void> remove(String id, {bool deleteFile = false}) async {
+    final t = byId(id);
+    if (t == null) return;
+    final job = _jobs[id];
+    if (job != null) {
+      job.removing = true;
+      job.cancel();
+      await job.done.future;
+    }
+    tasks.remove(t);
+    await _deleteQuietly(File(t.partPath));
+    await _deleteQuietly(Directory('${workRoot.path}/${t.id}'));
+    if (deleteFile && t.status == TaskStatus.completed) {
+      await _deleteQuietly(File(t.path));
+    }
+    _changed();
+  }
+
+  Future<void> clearCompleted() async {
+    tasks.removeWhere((t) => t.status == TaskStatus.completed);
+    _changed();
+  }
+
+  Future<void> _deleteQuietly(FileSystemEntity e) async {
+    try {
+      if (await e.exists()) await e.delete(recursive: true);
+    } catch (_) {}
+  }
+
+  // ---------- running ----------
+
+  void _pump() {
+    while (_jobs.length < maxConcurrent) {
+      DownloadTask? next;
+      // Oldest queued first.
+      for (final t in tasks.reversed) {
+        if (t.status == TaskStatus.queued && !_jobs.containsKey(t.id)) {
+          next = t;
+          break;
+        }
+      }
+      if (next == null) break;
+      _start(next);
+    }
+    _updateTicker();
+  }
+
+  void _start(DownloadTask t) {
+    t.status = TaskStatus.running;
+    t.error = null;
+    final job = _Job();
+    _jobs[t.id] = job;
+    _changed();
+    unawaited(_run(t, job));
+  }
+
+  Future<void> _run(DownloadTask t, _Job job) async {
+    var restarted = false;
+    try {
+      while (true) {
+        try {
+          final ok = await _runOnce(t, job);
+          if (ok) {
+            await _finish(t);
+          } else {
+            t.status = TaskStatus.paused;
+          }
+          break;
+        } on RestartNeeded {
+          if (restarted || job.cancelled) rethrow;
+          restarted = true;
+          // The file changed on the server: ask again and start from zero.
+          await _deleteQuietly(File(t.partPath));
+          final info = await probe(client, t.url, t.headers);
+          t
+            ..total = info.total
+            ..resumable = info.ranges
+            ..etag = info.etag
+            ..lastModified = info.lastModified
+            ..segments = []
+            ..received = 0;
+        }
+      }
+    } catch (e) {
+      if (job.pausing || job.removing) {
+        t.status = TaskStatus.paused;
+      } else {
+        t.status = TaskStatus.failed;
+        t.error = describeError(e);
+        unawaited(host?.failed(t));
+      }
+    } finally {
+      t.speed = 0;
+      t.activeConnections = 0;
+      _jobs.remove(t.id);
+      job.done.complete();
+      _changed();
+      _pump();
+    }
+  }
+
+  Future<bool> _runOnce(DownloadTask t, _Job job) {
+    void onBytes(int n) => _tickBytes[t.id] = (_tickBytes[t.id] ?? 0) + n;
+    if (t.kind == TaskKind.hls) {
+      final d = HlsDownloader(
+        task: t,
+        client: client,
+        limiter: limiter,
+        connections: connections,
+        workDir: Directory('${workRoot.path}/${t.id}'),
+        onBytes: onBytes,
+      );
+      job.onCancel = d.cancel;
+      if (job.cancelled) d.cancel();
+      return d.run();
+    }
+    final d = FileDownloader(
+      task: t,
+      client: client,
+      limiter: limiter,
+      connections: connections,
+      onBytes: onBytes,
+    );
+    job.onCancel = d.cancel;
+    if (job.cancelled) d.cancel();
+    return d.run();
+  }
+
+  Future<void> _finish(DownloadTask t) async {
+    var name = t.fileName;
+    if (File('${t.dir}/$name').existsSync()) {
+      name = uniqueFileName(t.dir, name);
+    }
+    await File(t.partPath).rename('${t.dir}/$name');
+    t
+      ..fileName = name
+      ..status = TaskStatus.completed
+      ..received = t.total > 0 ? t.total : t.received
+      ..segments = []
+      ..completedAt = DateTime.now().millisecondsSinceEpoch;
+    unawaited(host?.completed(t));
+  }
+
+  void _changed() {
+    notifyListeners();
+    unawaited(save());
+  }
+
+  void _updateTicker() {
+    if (_jobs.isEmpty) {
+      _ticker?.cancel();
+      _ticker = null;
+      _tickClock
+        ..stop()
+        ..reset();
+      unawaited(host?.hideProgress());
+      return;
+    }
+    if (_ticker != null) return;
+    _tickClock
+      ..reset()
+      ..start();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+  }
+
+  void _tick() {
+    final secs = max(0.2, _tickClock.elapsedMilliseconds / 1000);
+    _tickClock
+      ..reset()
+      ..start();
+    var total = 0.0;
+    var sumDone = 0.0;
+    var counted = 0;
+    DownloadTask? first;
+    for (final t in tasks) {
+      if (t.status != TaskStatus.running) continue;
+      first ??= t;
+      final now = (_tickBytes.remove(t.id) ?? 0) / secs;
+      // Smooth the number so it does not jump around every second.
+      t.speed = t.speed == 0 ? now : t.speed * 0.6 + now * 0.4;
+      total += t.speed;
+      final p = t.progress;
+      if (p != null) {
+        sumDone += p;
+        counted++;
+      }
+    }
+    notifyListeners();
+    if (first != null) {
+      unawaited(
+        host?.showProgress(
+          running: _jobs.length,
+          percent: counted == 0 ? -1 : (sumDone / counted * 100).round(),
+          speed: total,
+          firstName: first.fileName,
+        ),
+      );
+    }
+    if (++_ticks % 3 == 0) unawaited(save());
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    for (final j in _jobs.values) {
+      j.cancel();
+    }
+    client.close(force: true);
+    super.dispose();
+  }
+}
+
+class _Job {
+  void Function() onCancel = () {};
+  bool cancelled = false;
+  bool pausing = false;
+  bool removing = false;
+  final Completer<void> done = Completer<void>();
+
+  void cancel() {
+    cancelled = true;
+    onCancel();
+  }
+}
+
+/// A short code the screen turns into a sentence.
+String describeError(Object e) {
+  if (e is HttpStatusError) return 'http:${e.code}';
+  if (e is HlsError) return e.code;
+  if (e is RestartNeeded) return 'changed';
+  if (e is FileSystemException) {
+    final code = e.osError?.errorCode;
+    if (code == 28) return 'space';
+    return 'file';
+  }
+  if (e is SocketException ||
+      e is HttpException ||
+      e is TimeoutException ||
+      e is HandshakeException) {
+    return 'net';
+  }
+  return 'other';
+}

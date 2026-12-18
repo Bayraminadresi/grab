@@ -1,0 +1,187 @@
+/// App UI language. English is the default; Turkish can be chosen at first
+/// start or in Settings.
+enum AppLang { en, tr }
+
+/// All user-facing strings in English and Turkish.
+class S {
+  static AppLang lang = AppLang.en;
+
+  static String _t(String en, String tr) => lang == AppLang.tr ? tr : en;
+
+  static const String appName = 'Grab';
+  static const String appVersion = '1.0.0';
+  static const String license = 'MIT';
+  static const String githubUrl = 'https://github.com/Bayraminadresi/grab';
+
+  // Common
+  static String get ok => _t('OK', 'Tamam');
+  static String get cancel => _t('Cancel', 'Vazgeç');
+  static String get delete => _t('Delete', 'Sil');
+  static String get settings => _t('Settings', 'Ayarlar');
+  static String get close => _t('Close', 'Kapat');
+  static String get language => _t('Language', 'Dil');
+  static const String langEnglish = 'English';
+  static const String langTurkish = 'Türkçe';
+
+  // Welcome
+  static String get welcomeTitle => _t('Fast downloads, no ads', 'Hızlı indirme, reklamsız');
+  static String get welcomeText => _t(
+    'Grab splits each file into parts and downloads them at the same time. '
+        'It finds videos on web pages and continues stopped downloads.',
+    'Grab her dosyayı parçalara böler ve parçaları aynı anda indirir. '
+        'Web sayfalarındaki videoları bulur, yarım kalan indirmelere devam eder.',
+  );
+  static String get start => _t('Start', 'Başla');
+
+  // Home
+  static String get downloads => _t('Downloads', 'İndirmeler');
+  static String get addLink => _t('Add link', 'Bağlantı ekle');
+  static String get browser => _t('Browser', 'Tarayıcı');
+  static String get emptyTitle => _t('No downloads yet', 'Henüz indirme yok');
+  static String get emptyText => _t(
+    'Paste a link, share one from another app, or open the browser to find videos.',
+    'Bir bağlantı yapıştır, başka bir uygulamadan paylaş ya da videoları bulmak için tarayıcıyı aç.',
+  );
+  static String get clipboardFound => _t('Link on the clipboard', 'Panoda bağlantı var');
+  static String get download => _t('Download', 'İndir');
+  static String get pauseAll => _t('Pause all', 'Tümünü duraklat');
+  static String get resumeAll => _t('Resume all', 'Tümünü sürdür');
+  static String get clearDone => _t('Clear finished', 'Bitenleri temizle');
+  static String get pause => _t('Pause', 'Duraklat');
+  static String get resume => _t('Resume', 'Sürdür');
+  static String get retry => _t('Try again', 'Yeniden dene');
+  static String get open => _t('Open', 'Aç');
+  static String get share => _t('Share', 'Paylaş');
+  static String get copyLink => _t('Copy link', 'Bağlantıyı kopyala');
+  static String get linkCopied => _t('Link copied', 'Bağlantı kopyalandı');
+  static String get remove => _t('Remove', 'Kaldır');
+  static String get removeTitle => _t('Remove download?', 'İndirme kaldırılsın mı?');
+  static String get alsoDeleteFile => _t('Also delete the file', 'Dosyayı da sil');
+  static String get noAppToOpen => _t('No app can open this file.', 'Bu dosyayı açabilecek uygulama yok.');
+  static String get fileGone => _t('The file is no longer there.', 'Dosya artık yerinde değil.');
+  static String get queued => _t('Waiting', 'Sırada');
+  static String get paused => _t('Paused', 'Duraklatıldı');
+  static String get done => _t('Done', 'Bitti');
+  static String get failed => _t('Failed', 'Başarısız');
+  static String get notResumable =>
+      _t('Server does not allow resuming', 'Sunucu devam ettirmeye izin vermiyor');
+  static String connections(int n) => _t('$n connections', '$n bağlantı');
+  static String pieces(int a, int b) => _t('$a / $b pieces', '$a / $b parça');
+  static String left(String t) => _t('$t left', '$t kaldı');
+  static String get savedIn => _t('Saved in Download/Grab', 'Download/Grab klasörüne kaydedilir');
+
+  static String error(String? code) {
+    if (code == null) return failed;
+    if (code.startsWith('http:')) {
+      final c = code.substring(5);
+      if (c == '404') return _t('Not found on the server (404)', 'Sunucuda bulunamadı (404)');
+      if (c == '403') {
+        return _t('The server refused (403). The link may have expired.',
+            'Sunucu reddetti (403). Bağlantının süresi dolmuş olabilir.');
+      }
+      return _t('Server error ($c)', 'Sunucu hatası ($c)');
+    }
+    switch (code) {
+      case 'net':
+        return _t('Connection lost', 'Bağlantı koptu');
+      case 'space':
+        return _t('Phone storage is full', 'Telefonun depolama alanı dolu');
+      case 'file':
+        return _t('The file could not be written', 'Dosya yazılamadı');
+      case 'changed':
+        return _t('The file changed on the server', 'Dosya sunucuda değişti');
+      case 'live':
+        return _t('Live streams cannot be saved', 'Canlı yayınlar kaydedilemez');
+      case 'drm':
+        return _t('This video is copy-protected', 'Bu video kopya korumalı');
+      case 'empty':
+        return _t('The video list is empty', 'Video listesi boş');
+    }
+    return failed;
+  }
+
+  // Add dialog
+  static String get linkHint => _t('https://…', 'https://…');
+  static String get check => _t('Check', 'Kontrol et');
+  static String get checking => _t('Checking…', 'Kontrol ediliyor…');
+  static String get fileName => _t('File name', 'Dosya adı');
+  static String get size => _t('Size', 'Boyut');
+  static String get unknown => _t('unknown', 'bilinmiyor');
+  static String get resumableYes => _t('Can pause and continue', 'Duraklatılıp sürdürülebilir');
+  static String get resumableNo => _t('Cannot continue after a stop; one connection',
+      'Durursa baştan başlar; tek bağlantı');
+  static String get quality => _t('Quality', 'Kalite');
+  static String get videoOnly => _t('video only, sound is separate', 'yalnız görüntü, ses ayrı');
+  static String get notALink => _t('This is not a web link.', 'Bu bir web bağlantısı değil.');
+  static String get checkFailed => _t('Could not reach the file', 'Dosyaya ulaşılamadı');
+  static String get hlsVideo => _t('Streaming video (HLS)', 'Akış videosu (HLS)');
+  static String duration(String d) => _t('Length $d', 'Süre $d');
+  static String get startNow => _t('Start now', 'Hemen başlat');
+
+  // Browser
+  static String get searchOrUrl => _t('Search or type a link', 'Ara ya da bağlantı yaz');
+  static String videosFound(int n) => _t('$n videos', '$n video');
+  static String get foundMedia => _t('Found on this page', 'Bu sayfada bulunanlar');
+  static String get noMedia => _t(
+    'No video found yet. Start playing the video, then look again.',
+    'Henüz video bulunmadı. Videoyu oynat, sonra tekrar bak.',
+  );
+  static String get mediaHint => _t(
+    'Videos that the site protects (DRM) or plays as blob: cannot be saved.',
+    'Sitenin koruduğu (DRM) ya da blob: olarak oynattığı videolar kaydedilemez.',
+  );
+  static String get downloadFile => _t('Download this file?', 'Bu dosya indirilsin mi?');
+
+  // Settings
+  static String get theme => _t('Theme', 'Tema');
+  static String get themeSystem => _t('System', 'Sistem');
+  static String get themeLight => _t('Light', 'Açık');
+  static String get themeDark => _t('Dark', 'Koyu');
+  static String get connectionsTitle => _t('Connections per download', 'İndirme başına bağlantı');
+  static String get connectionsText => _t(
+    'More connections are faster on most servers. Some servers limit them.',
+    'Çoğu sunucuda bağlantı arttıkça hız artar. Bazı sunucular bunu sınırlar.',
+  );
+  static String get parallelTitle => _t('Downloads at the same time', 'Aynı anda indirme');
+  static String get speedTitle => _t('Speed limit', 'Hız sınırı');
+  static String get noLimit => _t('None', 'Yok');
+  static String get folder => _t('Folder', 'Klasör');
+  static String get about => _t('About', 'Hakkında');
+  static String get version => _t('Version', 'Sürüm');
+  static String get aboutText => _t(
+    'No ads, no account, no tracking. Downloads go straight from the server to your phone.',
+    'Reklam yok, hesap yok, takip yok. İndirmeler doğrudan sunucudan telefonuna gelir.',
+  );
+
+  // Notifications
+  static String runningTitle(int n) =>
+      n == 1 ? _t('Downloading', 'İndiriliyor') : _t('$n downloads', '$n indirme');
+  static String get doneTitle => _t('Download finished', 'İndirme bitti');
+  static String get failedTitle => _t('Download failed', 'İndirme başarısız');
+  static String get timeoutPaused => _t(
+    'Android paused downloads after a long run. Tap Resume all.',
+    'Android uzun süren indirmeleri duraklattı. Tümünü sürdür\'e dokun.',
+  );
+}
+
+String formatBytes(num b) {
+  if (b < 1024) return '${b.round()} B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  var v = b / 1024;
+  var i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return '${v.toStringAsFixed(v >= 100 ? 0 : 1)} ${units[i]}';
+}
+
+String formatSpeed(double bps) => '${formatBytes(bps)}/s';
+
+String formatDuration(int seconds) {
+  final h = seconds ~/ 3600;
+  final m = (seconds % 3600) ~/ 60;
+  final s = seconds % 60;
+  String two(int n) => n.toString().padLeft(2, '0');
+  return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
+}
