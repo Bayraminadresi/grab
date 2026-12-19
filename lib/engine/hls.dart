@@ -558,7 +558,9 @@ class HlsDownloader {
     // MPEG-TS (many players cannot seek in .ts).
     final mux = muxer;
     final wantMux = mux != null && (audio != null || !video.isFmp4);
-    final videoJoin = wantMux ? File('${workDir.path}/video.join') : out;
+    // A retry after a failed copy into MP4 had its name changed to .ts.
+    if (wantMux && !task.fileName.toLowerCase().endsWith('.mp4')) task.fileName = _withExt(task.fileName, 'mp4');
+    final videoJoin = wantMux ? File('${workDir.path}/video.join') : File(task.partPath);
     if (!await _join(video, (i) => name(workDir, i), videoJoin)) return false;
     File? audioJoin;
     if (audio != null) {
@@ -574,20 +576,21 @@ class HlsDownloader {
     onBytes(0);
     String? why;
     try {
-      why = await mux(videoJoin.path, audioJoin?.path, out.path);
+      why = await mux(videoJoin.path, audioJoin?.path, task.partPath);
     } catch (e) {
       why = 'error:$e';
     } finally {
       task.merging = false;
     }
     if (_cancelled) return false;
-    if (why == null && out.existsSync() && out.lengthSync() > 0) return _done(out);
+    final merged = File(task.partPath);
+    if (why == null && merged.existsSync() && merged.lengthSync() > 0) return _done(merged);
 
     // Could not copy into MP4 (an unusual codec): keep the joined pieces as
     // they are, and the sound as its own file next to the picture.
     task.fileName = _withExt(task.fileName, video.isFmp4 ? 'mp4' : 'ts');
     final fallback = File(task.partPath);
-    await videoJoin.rename(fallback.path);
+    await _move(videoJoin, fallback.path);
     if (audioJoin != null) {
       await _keepAudioBeside(audioJoin, audio!);
       task.note = 'audioapart';
@@ -659,10 +662,17 @@ class HlsDownloader {
     final base = dot > 0 ? task.fileName.substring(0, dot) : task.fileName;
     final ext = audio.isFmp4 ? 'm4a' : (audio.segments.first.uri.path.toLowerCase().endsWith('.aac') ? 'aac' : 'ts');
     final target = uniqueFileName(task.dir, '$base - audio.$ext');
+    await _move(audioJoin, '${task.dir}/$target');
+  }
+
+  /// The work folder and the downloads folder are on different file
+  /// systems on Android, where rename fails: copy then.
+  Future<void> _move(File from, String to) async {
     try {
-      await audioJoin.rename('${task.dir}/$target');
-    } catch (_) {
-      await audioJoin.copy('${task.dir}/$target');
+      await from.rename(to);
+    } on FileSystemException {
+      await from.copy(to);
+      await from.delete();
     }
   }
 
