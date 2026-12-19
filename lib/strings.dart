@@ -9,7 +9,7 @@ class S {
   static String _t(String en, String tr) => lang == AppLang.tr ? tr : en;
 
   static const String appName = 'Grab';
-  static const String appVersion = '1.2.2';
+  static const String appVersion = '1.2.3';
   static const String license = 'MIT';
   static const String githubUrl = 'https://github.com/Bayraminadresi/grab';
 
@@ -26,12 +26,56 @@ class S {
   // Welcome
   static String get welcomeTitle => _t('Fast downloads, no ads', 'Hızlı indirme, reklamsız');
   static String get welcomeText => _t(
-    'Grab splits each file into parts and downloads them at the same time. '
-        'It finds videos on web pages and continues stopped downloads.',
-    'Grab her dosyayı parçalara böler ve parçaları aynı anda indirir. '
-        'Web sayfalarındaki videoları bulur, yarım kalan indirmelere devam eder.',
+    'A download manager for your own use: files, videos from web pages and whole pages. Pick your language.',
+    'Kendi kullanımın için bir indirme yöneticisi: dosyalar, sayfalardaki videolar ve bütün sayfalar. Dilini seç.',
   );
   static String get start => _t('Start', 'Başla');
+  static String get tourSkip => _t('Skip', 'Geç');
+  static String get tourNext => _t('Next', 'İleri');
+  static String get showTour => _t('Show the introduction', 'Tanıtımı göster');
+  static String get tour1Title => _t('Fast, and it goes on', 'Hızlı ve kaldığı yerden');
+  static String get tour1Text => _t(
+    'Each file is cut into parts that come over up to 16 connections at once. '
+        'Pause whenever you like; if the internet drops, the download goes on by itself when it is back.',
+    'Her dosya parçalara bölünür, parçalar 16 bağlantıya kadar aynı anda iner. '
+        'İstediğinde duraklat; internet koparsa geri gelince indirme kendiliğinden sürer.',
+  );
+  static String get tour2Title => _t('Videos on web pages', 'Sayfalardaki videolar');
+  static String get tour2Text => _t(
+    'Open a page in the browser and play the video. Grab lists what it finds, '
+        'with every quality, its size and the subtitles. Tabs keep several pages open.',
+    'Sayfayı tarayıcıda aç, videoyu oynat. Grab bulduklarını her kalitesi, '
+        'boyutu ve altyazılarıyla listeler. Sekmelerle birkaç sayfa açık kalır.',
+  );
+  static String get tour3Title => _t('Picture and sound in one file', 'Görüntü ve ses tek dosyada');
+  static String get tour3Text => _t(
+    'Many sites send the sound apart from the picture (HLS, DASH). Grab downloads both '
+        'and joins them into one MP4 on the phone, without re-encoding.',
+    'Birçok site sesi görüntüden ayrı gönderir (HLS, DASH). Grab ikisini de indirir '
+        've telefonda, yeniden kodlamadan tek bir MP4\'te birleştirir.',
+  );
+  static String get tour4Title => _t('Copied links, whole pages', 'Kopyalanan bağlantı, bütün sayfa');
+  static String get tour4Text => _t(
+    'Copy a link in another app and come back: Grab asks whether to download it. '
+        'In the browser, pick the pictures, documents and archives of a page and get them together.',
+    'Başka bir uygulamada bağlantı kopyalayıp dön: Grab indirilsin mi diye sorar. '
+        'Tarayıcıda bir sayfanın resimlerini, belgelerini ve arşivlerini seçip birlikte indir.',
+  );
+  static String get privacyTitle => _t('Only between you and the server', 'Yalnız seninle sunucu arasında');
+  static String get privacyText => _t(
+    'Downloads come straight from the server to your phone. Grab has no account and no server of its own, '
+        'and tells no one what you download.',
+    'İndirmeler doğrudan sunucudan telefonuna gelir. Grab\'ın hesabı ve kendi sunucusu yok; '
+        'ne indirdiğini kimseye bildirmez.',
+  );
+  static String get chipNoAds => _t('No ads', 'Reklam yok');
+  static String get chipNoAccount => _t('No account', 'Hesap yok');
+  static String get chipNoTracking => _t('No tracking', 'Takip yok');
+  static String get chipOpenSource => _t('Open source', 'Açık kaynak');
+  static String get chipCut => _t('Cut', 'Koptu');
+  static String get chipGoesOn => _t('Goes on', 'Sürüyor');
+  static String get picture => _t('Picture', 'Görüntü');
+  static String get sound => _t('Sound', 'Ses');
 
   // Home
   static String get downloads => _t('Downloads', 'İndirmeler');

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../main.dart';
 import '../strings.dart';
 import '../widgets/app_logo.dart';
+import 'welcome_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -110,6 +111,14 @@ class SettingsScreen extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
                 child: Text(S.about, style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+              ),
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                leading: const Icon(Icons.auto_stories_outlined),
+                title: Text(S.showTour),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const WelcomeScreen(again: true)),
+                ),
               ),
               ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 20),
