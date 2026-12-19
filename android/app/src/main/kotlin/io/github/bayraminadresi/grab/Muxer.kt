@@ -27,13 +27,16 @@ object Muxer {
         // Android's MP4 writer can abort the app from its own thread. If the
         // last try ended that way, do not try again (the app would crash on
         // every start): leave the pieces as they are.
+        // A kill (swiped away, low memory) also leaves the mark, so give it
+        // one more try; a real crash happens again, the third start skips it.
         val mark = File("$video.muxing")
-        if (mark.exists()) {
+        val tries = try { mark.readText().trim().toInt() } catch (_: Exception) { 0 }
+        if (tries >= 2) {
             mark.delete()
             File(out).delete()
             return "error:crashed"
         }
-        try { mark.writeText("1") } catch (_: Exception) {}
+        try { mark.writeText("${tries + 1}") } catch (_: Exception) {}
         try {
             return muxOnce(video, audio, out)
         } finally {

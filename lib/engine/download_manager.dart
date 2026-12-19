@@ -48,6 +48,19 @@ class DownloadManager extends ChangeNotifier {
   int connections = 8;
   int maxConcurrent = 3;
 
+  /// How often downloads that stopped for a lost connection try again by
+  /// themselves (besides when Android says the internet is back).
+  Duration netRetry = const Duration(seconds: 20);
+
+  /// Tries again for about half an hour; after that only when the internet
+  /// comes back or the user taps.
+  int netRetryLimit = 90;
+
+  /// Tries of one connection or piece before the download stops.
+  int maxRetries = 6;
+  Timer? _netTimer;
+  int _netTries = 0;
+
   int get speedLimit => limiter.bytesPerSecond;
   set speedLimit(int v) => limiter.bytesPerSecond = v;
 
@@ -89,6 +102,53 @@ class DownloadManager extends ChangeNotifier {
     }
     notifyListeners();
     _pump();
+    _armNetRetry();
+  }
+
+  // ---------- lost connection ----------
+
+  bool _netFailed(DownloadTask t) => t.status == TaskStatus.failed && t.error == 'net';
+
+  /// The internet is back: downloads that stopped because the connection
+  /// dropped go on from where they were.
+  void networkBack() {
+    var any = false;
+    for (final t in tasks) {
+      if (_netFailed(t)) {
+        t.status = TaskStatus.queued;
+        t.error = null;
+        any = true;
+      }
+    }
+    if (!any) return;
+    _changed();
+    _pump();
+  }
+
+  void _armNetRetry() {
+    if (_netTimer != null || !tasks.any(_netFailed)) return;
+    _netTries = 0;
+    _netTimer = Timer.periodic(netRetry, (_) async {
+      if (!tasks.any(_netFailed) || ++_netTries > netRetryLimit) {
+        _netTimer?.cancel();
+        _netTimer = null;
+        return;
+      }
+      // Still offline: wait quietly instead of flashing the progress notice.
+      final host = Uri.tryParse(tasks.firstWhere(_netFailed).url)?.host ?? '';
+      if (host.isNotEmpty && !await _resolves(host)) return;
+      networkBack();
+    });
+  }
+
+  Future<bool> _resolves(String host) async {
+    if (InternetAddress.tryParse(host) != null) return true;
+    try {
+      final r = await InternetAddress.lookup(host).timeout(const Duration(seconds: 4));
+      return r.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void>? _saving;
@@ -379,7 +439,12 @@ class DownloadManager extends ChangeNotifier {
       } else {
         t.status = TaskStatus.failed;
         t.error = describeError(e);
-        unawaited(host?.failed(t));
+        if (t.error == 'net') {
+          // Not a real failure: it goes on when the internet is back.
+          _armNetRetry();
+        } else {
+          unawaited(host?.failed(t));
+        }
       }
     } finally {
       t.speed = 0;
@@ -402,6 +467,7 @@ class DownloadManager extends ChangeNotifier {
         workDir: Directory('${workRoot.path}/${t.id}'),
         onBytes: onBytes,
         muxer: muxer,
+        maxRetries: maxRetries,
       );
       job.onCancel = d.cancel;
       if (job.cancelled) d.cancel();
@@ -413,6 +479,7 @@ class DownloadManager extends ChangeNotifier {
       limiter: limiter,
       connections: connections,
       onBytes: onBytes,
+      maxRetries: maxRetries,
     );
     job.onCancel = d.cancel;
     if (job.cancelled) d.cancel();
@@ -495,6 +562,7 @@ class DownloadManager extends ChangeNotifier {
   @override
   void dispose() {
     _ticker?.cancel();
+    _netTimer?.cancel();
     for (final j in _jobs.values) {
       j.cancel();
     }

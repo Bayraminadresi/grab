@@ -17,6 +17,8 @@ class NativeBridge implements ManagerHost {
           onPauseAll?.call();
         case 'timeout':
           onTimeout?.call();
+        case 'online':
+          onOnline?.call();
       }
     });
   }
@@ -28,6 +30,9 @@ class NativeBridge implements ManagerHost {
   Stream<String> get links => _links.stream;
   void Function()? onPauseAll;
   void Function()? onTimeout;
+
+  /// Android says the internet works again.
+  void Function()? onOnline;
 
   /// Tell Android that Dart listens; returns the link the app was opened with.
   Future<String?> ready() => _ch.invokeMethod<String>('ready');

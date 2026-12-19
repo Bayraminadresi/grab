@@ -9,7 +9,7 @@ class S {
   static String _t(String en, String tr) => lang == AppLang.tr ? tr : en;
 
   static const String appName = 'Grab';
-  static const String appVersion = '1.2.1';
+  static const String appVersion = '1.2.2';
   static const String license = 'MIT';
   static const String githubUrl = 'https://github.com/Bayraminadresi/grab';
 
@@ -83,7 +83,8 @@ class S {
     }
     switch (code) {
       case 'net':
-        return _t('Connection lost', 'Bağlantı koptu');
+        return _t('Connection lost · goes on when the internet is back',
+            'Bağlantı koptu · internet gelince sürecek');
       case 'space':
         return _t('Phone storage is full', 'Telefonun depolama alanı dolu');
       case 'file':

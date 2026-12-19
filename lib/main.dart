@@ -40,6 +40,7 @@ Future<void> main() async {
   _applySettings();
   settings.addListener(_applySettings);
   bridge.onPauseAll = manager.pauseAll;
+  bridge.onOnline = manager.networkBack;
   bridge.onTimeout = () {
     manager.pauseAll();
     messengerKey.currentState?.showSnackBar(SnackBar(content: Text(S.timeoutPaused)));

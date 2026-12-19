@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -20,6 +21,13 @@ class TestServer {
   String etag = '"v1"';
   int rangeRequests = 0;
 
+  /// Bytes of /file.bin and /slow.bin sent, and HLS pieces asked for.
+  int sent = 0;
+  final pieceAsks = <int, int>{};
+
+  /// Called when an HLS piece is asked for (to pull the plug mid-way).
+  void Function(int piece)? onPiece;
+
   /// Bytes per write for /slow (with a pause after each).
   int slowChunk = 64 * 1024;
 
@@ -30,7 +38,7 @@ class TestServer {
     (i) => Uint8List.fromList(List.generate(40000 + i * 333, (j) => (i + j) & 0xff)),
   );
 
-  String get base => 'http://127.0.0.1:${server.port}';
+  String get base => 'http://127.0.0.1:$port';
 
   Uint8List encrypt(Uint8List plain, Uint8List iv) {
     final c = PaddedBlockCipherImpl(PKCS7Padding(), CBCBlockCipher(AESEngine()))
@@ -51,10 +59,18 @@ class TestServer {
     return iv;
   }
 
-  Future<void> start() async {
-    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  int port = 0;
+
+  Future<void> start({int port = 0}) async {
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    this.port = server.port;
     server.listen(_handle);
   }
+
+  /// Like pulling the cable: open connections break, new ones are refused.
+  Future<void> goOffline() => server.close(force: true);
+
+  Future<void> goOnline() => start(port: port);
 
   Future<void> _sendRange(HttpRequest req, {bool ranges = true, bool slow = false}) async {
     final res = req.response;
@@ -82,6 +98,7 @@ class TestServer {
         for (var p = start; p <= end; p += slowChunk) {
           res.add(data.sublist(p, min(p + slowChunk, end + 1)));
           await res.flush();
+          sent += min(slowChunk, end + 1 - p);
           await Future<void>.delayed(const Duration(milliseconds: 20));
         }
       } else {
@@ -142,6 +159,8 @@ class TestServer {
     final m = RegExp(r'^/hls/seg(\d+)\.ts$').firstMatch(p);
     if (m != null) {
       final i = int.parse(m.group(1)!);
+      pieceAsks[i] = (pieceAsks[i] ?? 0) + 1;
+      onPiece?.call(i);
       res.add(encrypt(pieces[i], ivFor(5 + i)));
       return res.close();
     }
@@ -290,6 +309,102 @@ void main() {
     expect(mgr2.tasks.single.status, TaskStatus.completed);
     mgr.dispose();
     mgr2.dispose();
+  });
+
+  test('manager: internet cut mid-way, the download goes on by itself from where it was', () async {
+    final mgr = DownloadManager(stateFile: File('${tmp.path}/state.json'), workRoot: Directory('${tmp.path}/work'))
+      ..connections = 4
+      ..maxRetries = 1
+      ..netRetry = const Duration(milliseconds: 300);
+    final info = await probe(client, '${srv.base}/slow.bin', {});
+    final t = mgr.addFile(url: '${srv.base}/slow.bin', info: info, dir: tmp.path);
+    while (t.received < srv.data.length ~/ 3) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await srv.goOffline();
+    while (t.status != TaskStatus.failed) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(t.error, 'net');
+    final before = t.received;
+    expect(before, greaterThan(0));
+    // Offline for a while: the timed retries fail again without harm.
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(t.status, isNot(TaskStatus.completed));
+    expect(t.received, greaterThanOrEqualTo(before), reason: 'saved progress must not be lost');
+    srv.sent = 0;
+    await srv.goOnline();
+    while (t.status != TaskStatus.completed) {
+      expect(t.status == TaskStatus.failed && t.error != 'net', isFalse, reason: t.error);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(sha(File(t.path).readAsBytesSync()), sha(srv.data));
+    // Only the missing part came again, not the whole file.
+    expect(srv.sent, lessThan(srv.data.length - before + 2 * srv.slowChunk * mgr.connections));
+    mgr.dispose();
+  });
+
+  test('manager: the app closed while offline continues after a restart', () async {
+    final state = File('${tmp.path}/state.json');
+    final mgr = DownloadManager(stateFile: state, workRoot: Directory('${tmp.path}/work'))
+      ..connections = 4
+      ..maxRetries = 1
+      ..netRetry = const Duration(hours: 1);
+    final info = await probe(client, '${srv.base}/slow.bin', {});
+    final t = mgr.addFile(url: '${srv.base}/slow.bin', info: info, dir: tmp.path);
+    while (t.received < srv.data.length ~/ 2) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await srv.goOffline();
+    while (t.status != TaskStatus.failed) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await mgr.save();
+    mgr.dispose(); // the app is closed
+    await srv.goOnline();
+    srv.sent = 0;
+    final mgr2 = DownloadManager(stateFile: state, workRoot: Directory('${tmp.path}/work'))..connections = 4;
+    await mgr2.load();
+    final t2 = mgr2.tasks.single;
+    mgr2.networkBack(); // what Android's "internet is back" does
+    while (t2.status != TaskStatus.completed) {
+      expect(t2.status, isNot(TaskStatus.failed), reason: t2.error);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(sha(File(t2.path).readAsBytesSync()), sha(srv.data));
+    expect(srv.sent, lessThan(srv.data.length * 0.6));
+    mgr2.dispose();
+  });
+
+  test('manager: a stream keeps its pieces when the internet goes away', () async {
+    final mgr = DownloadManager(stateFile: File('${tmp.path}/state.json'), workRoot: Directory('${tmp.path}/work'))
+      ..connections = 2
+      ..maxRetries = 1
+      ..netRetry = const Duration(milliseconds: 300);
+    var cut = false;
+    srv.onPiece = (i) {
+      if (i == 6 && !cut) {
+        cut = true;
+        unawaited(srv.goOffline());
+      }
+    };
+    final t = mgr.addHls(mediaUrl: '${srv.base}/hls/media.m3u8', dir: tmp.path, fileName: 'film');
+    while (t.status != TaskStatus.failed) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(t.error, 'net');
+    srv.onPiece = null;
+    await srv.goOnline();
+    while (t.status != TaskStatus.completed) {
+      expect(t.status == TaskStatus.failed && t.error != 'net', isFalse, reason: t.error);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(File(t.path).readAsBytesSync(), srv.pieces.expand((p) => p).toList());
+    // Pieces that had come before the cut were not asked for again.
+    for (var i = 0; i < 5; i++) {
+      expect(srv.pieceAsks[i], 1, reason: 'piece $i');
+    }
+    mgr.dispose();
   });
 
   test('manager: 404 fails with a clear code', () async {
