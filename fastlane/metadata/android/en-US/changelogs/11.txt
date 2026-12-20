@@ -1,0 +1,2 @@
+* Fixed: a long stream video could be saved shorter than it is and still show as finished. Grab now copies the stream part by part and checks the length.
+* If it still cannot make a full MP4, the whole video is kept as it came (.ts) rather than a cut file.

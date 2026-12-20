@@ -1,0 +1,16 @@
+Grab splits each file into parts and downloads them at the same time over several connections, so big files arrive faster. A stopped download continues where it was, after a pause, a lost connection or a restart.
+
+What you can do:
+* Up to 16 connections per file, with parts rebalanced so no connection waits near the end.
+* Pause and continue; if the file changed on the server, Grab notices and starts again instead of making a broken file.
+* Waits and continues by itself when the internet comes back.
+* Save videos from web pages with the built-in browser: MP4, WebM, MP3, HLS (.m3u8) with quality choice, and DASH (.mpd).
+* Picture and sound sent separately are joined into one MP4 with Android's own MediaMuxer, without re-encoding.
+* Subtitles saved as .vtt; size, quality and length shown before you download.
+* List every file a page links to and download the ones you pick together.
+* Copied links, Share to Grab, a queue, a speed limit, and downloads that run in the background with notification progress.
+* Files go to Download/Grab. English and Turkish; light, dark or system theme.
+
+Limits: DRM-protected videos, blob: streams (for example YouTube) and live streams cannot be saved.
+
+Privacy: no account, no ads, no analytics, no trackers. Files go straight from the server to your phone. Open source (MIT).
