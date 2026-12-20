@@ -74,6 +74,7 @@ class HlsSegment {
     this.key,
     this.byteOffset,
     this.byteLength,
+    this.discontinuity = false,
   });
 
   final Uri uri;
@@ -81,6 +82,9 @@ class HlsSegment {
   final HlsKey? key;
   final int? byteOffset;
   final int? byteLength;
+
+  /// After #EXT-X-DISCONTINUITY: time stamps (and maybe the encoding) start again here.
+  final bool discontinuity;
 }
 
 class HlsMedia {
@@ -238,6 +242,7 @@ HlsPlaylist parsePlaylist(String text, Uri base) {
   var endList = false;
   var duration = 0.0;
   double? pendingDuration;
+  var pendingBreak = false;
   int? rangeLen, rangeOff;
   var nextRangeStart = 0;
   final segments = <HlsSegment>[];
@@ -271,6 +276,8 @@ HlsPlaylist parsePlaylist(String text, Uri base) {
       final p = l.substring(17).split('@');
       rangeLen = int.tryParse(p[0]);
       rangeOff = p.length > 1 ? int.tryParse(p[1]) : nextRangeStart;
+    } else if (l.trim() == '#EXT-X-DISCONTINUITY') {
+      pendingBreak = true;
     } else if (l.startsWith('#EXT-X-ENDLIST')) {
       endList = true;
     } else if (!l.startsWith('#')) {
@@ -281,8 +288,10 @@ HlsPlaylist parsePlaylist(String text, Uri base) {
           key: key,
           byteOffset: rangeLen == null ? null : rangeOff,
           byteLength: rangeLen,
+          discontinuity: pendingBreak,
         ),
       );
+      pendingBreak = false;
       if (rangeLen != null) nextRangeStart = (rangeOff ?? 0) + rangeLen;
       duration += pendingDuration ?? 0;
       pendingDuration = null;
@@ -437,6 +446,32 @@ Uint8List _ivFromSequence(int seq) {
 ///
 /// Pieces are saved one by one into [workDir]; a piece's file appears only
 /// when it is complete, so after a pause only missing pieces are fetched.
+/// Start and end piece of each part of [media] between discontinuities.
+List<(int, int)> streamRuns(HlsMedia media) {
+  final runs = <(int, int)>[];
+  var start = 0;
+  for (var i = 1; i < media.segments.length; i++) {
+    if (media.segments[i].discontinuity) {
+      runs.add((start, i));
+      start = i;
+    }
+  }
+  runs.add((start, media.segments.length));
+  return runs;
+}
+
+/// Whether the copy into MP4 worked: the muxer answers `ok:<microseconds>`
+/// (or null from older code and tests). A copy much shorter than the
+/// playlist means the writer stopped early, so the file would be cut.
+bool muxWorked(String? why, double playlistSeconds) {
+  if (why == null) return true;
+  if (!why.startsWith('ok:')) return false;
+  final us = int.tryParse(why.substring(3));
+  if (us == null) return true;
+  if (playlistSeconds < 30) return true;
+  return us / 1e6 >= playlistSeconds * 0.97 - 5;
+}
+
 class HlsDownloader {
   HlsDownloader({
     required this.task,
@@ -560,23 +595,47 @@ class HlsDownloader {
     final wantMux = mux != null && (audio != null || !video.isFmp4);
     // A retry after a failed copy into MP4 had its name changed to .ts.
     if (wantMux && !task.fileName.toLowerCase().endsWith('.mp4')) task.fileName = _withExt(task.fileName, 'mp4');
-    final videoJoin = wantMux ? File('${workDir.path}/video.join') : File(task.partPath);
-    if (!await _join(video, (i) => name(workDir, i), videoJoin)) return false;
-    File? audioJoin;
-    if (audio != null) {
-      audioJoin = File('${workDir.path}/audio.join');
-      if (!await _join(audio, (i) => name(audioDir, i), audioJoin)) return false;
-    }
     if (!wantMux) {
-      if (audioJoin != null) await _keepAudioBeside(audioJoin, audio!);
+      if (!await _join(video, (i) => name(workDir, i), File(task.partPath))) return false;
+      if (audio != null) {
+        final audioJoin = File('${workDir.path}/audio.join');
+        if (!await _join(audio, (i) => name(audioDir, i), audioJoin)) return false;
+        await _keepAudioBeside(audioJoin, audio);
+      }
       return _done(out);
+    }
+
+    // The parts between discontinuities are copied one after another: their
+    // time stamps start again, which one long file would hide from the MP4
+    // writer (it then silently stops at the first such place).
+    var videoRuns = streamRuns(video);
+    var audioRuns = audio == null ? null : streamRuns(audio);
+    if (audioRuns != null && audioRuns.length != videoRuns.length) {
+      videoRuns = [(0, video.segments.length)];
+      audioRuns = [(0, audio!.segments.length)];
+    }
+    final videoJoins = <File>[];
+    for (final (k, (from, to)) in videoRuns.indexed) {
+      final f = File('${workDir.path}/video.$k.join');
+      if (!await _join(video, (i) => name(workDir, i), f, from: from, to: to)) return false;
+      videoJoins.add(f);
+    }
+    final audioJoins = <File>[];
+    for (final (k, (from, to)) in (audioRuns ?? const <(int, int)>[]).indexed) {
+      final f = File('${workDir.path}/audio.$k.join');
+      if (!await _join(audio!, (i) => name(audioDir, i), f, from: from, to: to)) return false;
+      audioJoins.add(f);
     }
 
     task.merging = true;
     onBytes(0);
     String? why;
     try {
-      why = await mux(videoJoin.path, audioJoin?.path, task.partPath);
+      why = await mux(
+        videoJoins.map((f) => f.path).join('\n'),
+        audio == null ? null : audioJoins.map((f) => f.path).join('\n'),
+        task.partPath,
+      );
     } catch (e) {
       why = 'error:$e';
     } finally {
@@ -584,15 +643,47 @@ class HlsDownloader {
     }
     if (_cancelled) return false;
     final merged = File(task.partPath);
-    if (why == null && merged.existsSync() && merged.lengthSync() > 0) return _done(merged);
+    bool good() => muxWorked(why, video.duration) && merged.existsSync() && merged.lengthSync() > 0;
+    if (good()) return _done(merged);
+    // It came out short: Android's reader stopped somewhere (a broken or
+    // differently made piece). Read each piece on its own, so a bad one
+    // costs only itself. Pieces with an init part (fMP4) cannot be read alone.
+    if (why != null && why.startsWith('ok:') && video.initUri == null &&
+        (audio == null || (audio.initUri == null && audio.segments.length == video.segments.length))) {
+      try {
+        if (merged.existsSync()) await merged.delete();
+      } catch (_) {}
+      task.merging = true;
+      onBytes(0);
+      try {
+        why = await mux(
+          [for (var i = 0; i < video.segments.length; i++) name(workDir, i)].join('\n'),
+          audio == null ? null : [for (var i = 0; i < audio.segments.length; i++) name(audioDir, i)].join('\n'),
+          task.partPath,
+        );
+      } catch (e) {
+        why = 'error:$e';
+      } finally {
+        task.merging = false;
+      }
+      if (_cancelled) return false;
+      if (good()) return _done(merged);
+    }
+    try {
+      if (merged.existsSync()) await merged.delete();
+    } catch (_) {}
 
-    // Could not copy into MP4 (an unusual codec): keep the joined pieces as
-    // they are, and the sound as its own file next to the picture.
+    // Could not copy into MP4 (an unusual codec, or the copy came out short):
+    // keep the joined pieces as they are, and the sound as its own file next
+    // to the picture.
     task.fileName = _withExt(task.fileName, video.isFmp4 ? 'mp4' : 'ts');
     final fallback = File(task.partPath);
-    await _move(videoJoin, fallback.path);
-    if (audioJoin != null) {
-      await _keepAudioBeside(audioJoin, audio!);
+    if (!await _concat(videoJoins, fallback)) return false;
+    task.note = 'notmp4';
+    if (audio != null) {
+      final audioJoin = File('${workDir.path}/audio.join');
+      if (!await _concat(audioJoins, audioJoin)) return false;
+      await _keepAudioBeside(audioJoin, audio);
       task.note = 'audioapart';
     }
     return _done(fallback);
@@ -633,7 +724,7 @@ class HlsDownloader {
   }
 
   /// [init piece] + every piece in order → [out].
-  Future<bool> _join(HlsMedia media, String Function(int) piece, File out) async {
+  Future<bool> _join(HlsMedia media, String Function(int) piece, File out, {int from = 0, int? to}) async {
     final sink = out.openWrite();
     try {
       if (media.initUri != null) {
@@ -647,7 +738,7 @@ class HlsDownloader {
           ),
         );
       }
-      for (var i = 0; i < media.segments.length; i++) {
+      for (var i = from; i < (to ?? media.segments.length); i++) {
         if (_cancelled) return false;
         await sink.addStream(File(piece(i)).openRead());
       }
@@ -667,6 +758,29 @@ class HlsDownloader {
 
   /// The work folder and the downloads folder are on different file
   /// systems on Android, where rename fails: copy then.
+  /// The run files one after another in [out] (moved when there is one).
+  Future<bool> _concat(List<File> parts, File out) async {
+    if (parts.length == 1) {
+      await _move(parts.single, out.path);
+      return true;
+    }
+    final sink = out.openWrite();
+    try {
+      for (final p in parts) {
+        if (_cancelled) return false;
+        await sink.addStream(p.openRead());
+      }
+    } finally {
+      await sink.close();
+    }
+    for (final p in parts) {
+      try {
+        await p.delete();
+      } catch (_) {}
+    }
+    return !_cancelled;
+  }
+
   Future<void> _move(File from, String to) async {
     try {
       await from.rename(to);

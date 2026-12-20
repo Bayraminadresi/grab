@@ -15,21 +15,66 @@ import java.nio.ByteBuffer
  * MediaMuxer, so nothing is re-encoded and no extra library is needed.
  */
 object Muxer {
-    private class Input(val extractor: MediaExtractor, val track: Int, var outTrack: Int = -1) {
-        var time = -1L
+    /**
+     * One output track, read from one file after another ("runs": the parts
+     * of a stream between its discontinuities).
+     */
+    private class Track(val runs: List<String>, val prefix: String) {
+        var run = 0
+        var ex: MediaExtractor? = null
+        var outTrack = -1
         /** 0 = not H.264/H.265, 1 = H.264, 2 = H.265. */
         var nal = 0
+        /** Extractor time of the current sample, and what is added to it. */
+        var raw = -1L
+        var shift = 0L
+        /** Latest output time written, and the usual gap between samples. */
+        var last = -1L
+        var step = 0L
+        /** At the end of its run, waiting for the other tracks. */
+        var waiting = false
         var done = false
+        val time get() = raw + shift
+        val end get() = if (last < 0) -1L else last + step
+
+        /** Opens the current run; false when it has no such track. */
+        fun open(): Boolean {
+            close()
+            val e = MediaExtractor()
+            try {
+                e.setDataSource(runs[run])
+            } catch (x: Exception) {
+                e.release()
+                return false
+            }
+            val i = findTrack(e, prefix)
+            if (i < 0) { e.release(); return false }
+            e.selectTrack(i)
+            ex = e
+            raw = e.sampleTime
+            return raw >= 0
+        }
+
+        fun close() {
+            try { ex?.release() } catch (_: Exception) {}
+            ex = null
+        }
     }
 
-    /** Returns null when it worked, otherwise a short reason. */
+    /**
+     * [video] and [audio] are one path, or several separated by new lines
+     * (the runs of the stream). Returns "ok:<microseconds written>" when it
+     * worked, otherwise a short reason.
+     */
     fun mux(video: String, audio: String?, out: String): String? {
+        val videos = video.split('\n').filter { it.isNotEmpty() }
+        val audios = audio?.split('\n')?.filter { it.isNotEmpty() }
         // Android's MP4 writer can abort the app from its own thread. If the
         // last try ended that way, do not try again (the app would crash on
         // every start): leave the pieces as they are.
         // A kill (swiped away, low memory) also leaves the mark, so give it
         // one more try; a real crash happens again, the third start skips it.
-        val mark = File("$video.muxing")
+        val mark = File("${videos.first()}.muxing")
         val tries = try { mark.readText().trim().toInt() } catch (_: Exception) { 0 }
         if (tries >= 2) {
             mark.delete()
@@ -38,7 +83,7 @@ object Muxer {
         }
         try { mark.writeText("${tries + 1}") } catch (_: Exception) {}
         try {
-            return muxOnce(video, audio, out)
+            return muxOnce(videos, audios, out)
         } finally {
             mark.delete()
         }
@@ -64,35 +109,31 @@ object Muxer {
         format.setByteBuffer("csd-1", ByteBuffer.wrap(code + pps))
     }
 
-    private fun muxOnce(video: String, audio: String?, out: String): String? {
-        val extractors = mutableListOf<MediaExtractor>()
+    /** A jump back of more than this, or forward of more than [JUMP_AHEAD], is a time stamp reset. */
+    private const val JUMP_BACK = 1_000_000L
+    private const val JUMP_AHEAD = 10_000_000L
+
+    private fun muxOnce(videos: List<String>, audios: List<String>?, out: String): String? {
+        val tracks = mutableListOf<Track>()
+        val scans = mutableListOf<MediaExtractor>()
         var muxer: MediaMuxer? = null
         val outFile = File(out)
         try {
-            val inputs = mutableListOf<Input>()
-            val v = MediaExtractor().also { extractors += it; it.setDataSource(video) }
-            val vTrack = findTrack(v, "video/")
-            if (vTrack >= 0) inputs += Input(v, vTrack)
-            if (audio != null) {
-                val a = MediaExtractor().also { extractors += it; it.setDataSource(audio) }
-                val aTrack = findTrack(a, "audio/")
-                if (aTrack >= 0) inputs += Input(a, aTrack)
+            Track(videos, "video/").let { if (it.open()) tracks += it else it.close() }
+            if (audios != null) {
+                Track(audios, "audio/").let { if (it.open()) tracks += it else it.close() }
             } else {
-                // Sound inside the same file (an ordinary .ts).
-                val inner = findTrack(v, "audio/")
-                if (inner >= 0) {
-                    val v2 = MediaExtractor().also { extractors += it; it.setDataSource(video) }
-                    inputs += Input(v2, inner)
-                }
+                // Sound inside the same files (an ordinary .ts).
+                Track(videos, "audio/").let { if (it.open()) tracks += it else it.close() }
             }
-            if (inputs.isEmpty()) return "notracks"
+            if (tracks.isEmpty()) return "notracks"
 
             outFile.delete()
             val m = MediaMuxer(out, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = m
-            for (input in inputs) {
-                input.extractor.selectTrack(input.track)
-                val format = input.extractor.getTrackFormat(input.track)
+            for (t in tracks) {
+                val ex = t.ex!!
+                val format = ex.getTrackFormat(findTrack(ex, t.prefix))
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: "?"
                 Log.i("GrabMuxer", "track $format")
                 // MPEG-TS often gives H.264/H.265 without its parameter sets.
@@ -102,50 +143,70 @@ object Muxer {
                 if (avc && !format.containsKey("csd-1") && format.containsKey("csd-0")) splitAvcCsd(format)
                 if (mime.startsWith("video/") && (!format.containsKey("csd-0") || (avc && !format.containsKey("csd-1")))) {
                     // Look with an extractor of its own: seeking back in TS is not exact.
-                    val scan = MediaExtractor().also { extractors += it; it.setDataSource(video) }
-                    scan.selectTrack(input.track)
+                    val scan = MediaExtractor().also { scans += it; it.setDataSource(t.runs[0]) }
+                    scan.selectTrack(findTrack(scan, t.prefix))
                     if (!addParameterSets(scan, format, mime)) return "codec:$mime"
                 }
-                input.nal = when (mime) {
+                t.nal = when (mime) {
                     MediaFormat.MIMETYPE_VIDEO_AVC -> 1
                     MediaFormat.MIMETYPE_VIDEO_HEVC -> 2
                     else -> 0
                 }
-                input.outTrack = try {
+                t.outTrack = try {
                     m.addTrack(format)
                 } catch (e: Exception) {
-                    return "codec:" + (format.getString(MediaFormat.KEY_MIME) ?: "?")
+                    return "codec:$mime"
                 }
             }
             m.start()
 
             // Streams start at any time stamp; shift all tracks together so
             // picture and sound stay in step and the file starts at zero.
-            var start = Long.MAX_VALUE
-            for (input in inputs) {
-                val t = input.extractor.sampleTime
-                if (t >= 0 && t < start) start = t
-            }
-            if (start == Long.MAX_VALUE) start = 0
+            val first = tracks.minOf { it.raw }
+            for (t in tracks) t.shift = -first
 
             var buffer = ByteBuffer.allocate(1 shl 20)
             val info = MediaCodec.BufferInfo()
-            for (input in inputs) input.time = input.extractor.sampleTime
             while (true) {
                 // Write the track that is furthest behind, so they interleave.
-                var next: Input? = null
-                for (input in inputs) {
-                    if (input.done) continue
-                    if (input.time < 0) { input.done = true; continue }
-                    if (next == null || input.time < next.time) next = input
+                var next: Track? = null
+                for (t in tracks) {
+                    if (t.done || t.waiting) continue
+                    if (next == null || t.time < next.time) next = t
                 }
-                next ?: break
-                val ex = next.extractor
+                if (next == null) {
+                    if (tracks.all { it.done }) break
+                    // Every track is at the end of its run: start the next runs
+                    // together, right after the latest sample so far.
+                    val base = tracks.maxOf { it.end }.coerceAtLeast(0)
+                    val opened = mutableListOf<Track>()
+                    for (t in tracks) {
+                        if (t.done) continue
+                        t.waiting = false
+                        // Look for the next run that has this track.
+                        while (true) {
+                            t.run++
+                            if (t.run >= t.runs.size) { t.done = true; t.close(); break }
+                            if (t.open()) { opened += t; break }
+                        }
+                    }
+                    if (opened.isNotEmpty()) {
+                        val low = opened.minOf { it.raw }
+                        for (t in opened) t.shift = base - low
+                    }
+                    continue
+                }
+                val ex = next.ex!!
                 val need = ex.sampleSize
                 if (need > buffer.capacity()) buffer = ByteBuffer.allocate(need.toInt() + 1024)
                 buffer.clear()
                 val size = ex.readSampleData(buffer, 0)
-                if (size < 0) { next.done = true; continue }
+                if (size < 0) { finishRun(next); continue }
+                // A time stamp reset inside a run (no tag in the playlist):
+                // carry on right after the last sample.
+                if (next.last >= 0 && (next.time < next.last - JUMP_BACK || next.time > next.last + JUMP_AHEAD)) {
+                    next.shift += next.end - next.time
+                }
                 var data = buffer
                 var length = size
                 if (next.nal != 0) {
@@ -158,30 +219,42 @@ object Muxer {
                         length = fixed.size
                     }
                 }
-                if (length <= 0) {
-                    if (!ex.advance()) next.done = true else next.time = ex.sampleTime
-                    continue
+                if (length > 0) {
+                    val time = next.time.coerceAtLeast(0)
+                    info.offset = 0
+                    info.size = length
+                    info.presentationTimeUs = time
+                    info.flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else {
+                        0
+                    }
+                    m.writeSampleData(next.outTrack, data, info)
+                    if (next.last >= 0 && time > next.last && time - next.last < JUMP_BACK) next.step = time - next.last
+                    if (time > next.last) next.last = time
                 }
-                info.offset = 0
-                info.size = length
-                info.presentationTimeUs = (next.time - start).coerceAtLeast(0)
-                info.flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
-                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                if (!ex.advance()) {
+                    finishRun(next)
                 } else {
-                    0
+                    next.raw = ex.sampleTime
+                    if (next.raw < 0) finishRun(next)
                 }
-                m.writeSampleData(next.outTrack, data, info)
-                if (!ex.advance()) next.done = true else next.time = ex.sampleTime
             }
             m.stop()
-            return null
+            return "ok:" + tracks.maxOf { it.end }.coerceAtLeast(0)
         } catch (e: Exception) {
             outFile.delete()
             return "error:" + (e.message ?: e.javaClass.simpleName)
         } finally {
             try { muxer?.release() } catch (_: Exception) {}
-            for (e in extractors) try { e.release() } catch (_: Exception) {}
+            for (t in tracks) t.close()
+            for (e in scans) try { e.release() } catch (_: Exception) {}
         }
+    }
+
+    private fun finishRun(t: Track) {
+        t.close()
+        if (t.run + 1 >= t.runs.size) t.done = true else t.waiting = true
     }
 
     /**

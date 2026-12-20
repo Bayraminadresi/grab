@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grab/engine/dash.dart';
 import 'package:grab/engine/download_manager.dart';
+import 'package:grab/engine/hls.dart';
 import 'package:grab/engine/models.dart';
 
 /// Serves fixed files, with byte ranges.
@@ -87,11 +88,85 @@ void main() {
   Future<String?> fakeMux(String v, String? a, String out) async {
     calls.add((v, a, out));
     await File(out).writeAsBytes(_cat([
-      await File(v).readAsBytes(),
-      if (a != null) await File(a).readAsBytes(),
+      for (final p in v.split('\n')) await File(p).readAsBytes(),
+      if (a != null)
+        for (final p in a.split('\n')) await File(p).readAsBytes(),
     ]));
     return null;
   }
+
+  test('discontinuities split the stream into runs', () {
+    final pl = parsePlaylist(
+      '#EXTM3U\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXTINF:4,\n0.ts\n#EXTINF:4,\n1.ts\n'
+      '#EXT-X-DISCONTINUITY\n#EXTINF:4,\n2.ts\n#EXTINF:4,\n3.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\n4.ts\n#EXT-X-ENDLIST\n',
+      Uri.parse('http://x/a/index.m3u8'),
+    );
+    final m = pl.media!;
+    expect([for (final s in m.segments) s.discontinuity], [false, false, true, false, true]);
+    expect(streamRuns(m), [(0, 2), (2, 4), (4, 5)]);
+    expect(m.duration, 18);
+  });
+
+  test('a copy into MP4 that comes out much shorter than the playlist does not count', () {
+    expect(muxWorked(null, 8160), isTrue);
+    expect(muxWorked('ok:8150000000', 8160), isTrue);
+    // The film from the tablet: 2 h 16 min in the playlist, 81.7 min written.
+    expect(muxWorked('ok:4901184000', 8160), isFalse);
+    expect(muxWorked('codec:video/x', 8160), isFalse);
+    expect(muxWorked('ok:1000000', 12), isTrue);
+  });
+
+  test('HLS with a discontinuity: each part goes to the muxer on its own', () async {
+    final v = [for (var i = 0; i < 4; i++) srv.bytes('/v/$i.ts', 9000 + i, i)];
+    srv.text(
+      '/v/index.m3u8',
+      '#EXTM3U\n#EXTINF:4,\n0.ts\n#EXTINF:4,\n1.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\n2.ts\n#EXTINF:4,\n3.ts\n#EXT-X-ENDLIST\n',
+    );
+    manager.muxer = fakeMux;
+    final t = manager.addHls(mediaUrl: '${srv.base}/v/index.m3u8', dir: tmp.path, fileName: 'film');
+    await _wait(manager, t);
+    expect(t.status, TaskStatus.completed, reason: '${t.error}');
+    expect(t.fileName, 'film.mp4');
+    expect(calls.single.$1.split('\n'), hasLength(2));
+    expect(await File(t.path).readAsBytes(), _cat(v));
+  });
+
+  test('a copy into MP4 that stops early keeps the whole stream instead', () async {
+    final v = [for (var i = 0; i < 20; i++) srv.bytes('/v/$i.ts', 4000 + i, i)];
+    srv.text('/v/index.m3u8', '#EXTM3U\n${[for (var i = 0; i < 20; i++) '#EXTINF:10,\n$i.ts'].join('\n')}\n#EXT-X-ENDLIST\n');
+    // Writes a file but says only 2 minutes of the 200 seconds made it,
+    // also when given the pieces one by one.
+    final tries = <int>[];
+    manager.muxer = (v, a, out) async {
+      tries.add(v.split('\n').length);
+      await File(out).writeAsBytes([1, 2, 3]);
+      return 'ok:120000000';
+    };
+    final t = manager.addHls(mediaUrl: '${srv.base}/v/index.m3u8', dir: tmp.path, fileName: 'film');
+    await _wait(manager, t);
+    expect(t.status, TaskStatus.completed, reason: '${t.error}');
+    expect(t.fileName, 'film.ts');
+    expect(t.note, 'notmp4');
+    expect(await File(t.path).readAsBytes(), _cat(v));
+    expect(File('${tmp.path}/film.mp4').existsSync(), isFalse);
+    expect(tries, [1, 20]);
+  });
+
+  test('a copy that stops early is tried again piece by piece', () async {
+    final v = [for (var i = 0; i < 20; i++) srv.bytes('/v/$i.ts', 4000 + i, i)];
+    srv.text('/v/index.m3u8', '#EXTM3U\n${[for (var i = 0; i < 20; i++) '#EXTINF:10,\n$i.ts'].join('\n')}\n#EXT-X-ENDLIST\n');
+    manager.muxer = (v, a, out) async {
+      final parts = v.split('\n');
+      await fakeMux(v, a, out);
+      return parts.length == 1 ? 'ok:120000000' : 'ok:200000000';
+    };
+    final t = manager.addHls(mediaUrl: '${srv.base}/v/index.m3u8', dir: tmp.path, fileName: 'film');
+    await _wait(manager, t);
+    expect(t.status, TaskStatus.completed, reason: '${t.error}');
+    expect(t.fileName, 'film.mp4');
+    expect(t.note, isNull);
+    expect(await File(t.path).readAsBytes(), _cat(v));
+  });
 
   test('DASH manifest: templates, timelines, one-file tracks, subtitles', () {
     const mpd = '''<?xml version="1.0"?>

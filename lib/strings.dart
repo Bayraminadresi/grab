@@ -9,7 +9,7 @@ class S {
   static String _t(String en, String tr) => lang == AppLang.tr ? tr : en;
 
   static const String appName = 'Grab';
-  static const String appVersion = '1.2.3';
+  static const String appVersion = '1.2.4';
   static const String license = 'MIT';
   static const String githubUrl = 'https://github.com/Bayraminadresi/grab';
 
@@ -187,6 +187,7 @@ class S {
   static String note(String code) => switch (code) {
     'videoonly' => videoOnly,
     'audioapart' => _t('Sound saved as a separate file next to it', 'Ses yanına ayrı dosya olarak kaydedildi'),
+    'notmp4' => _t('Could not be turned into MP4, saved as it came', 'MP4\'e çevrilemedi, geldiği gibi kaydedildi'),
     _ => code,
   };
   static String get videoOnly => _t('video only, sound is separate', 'yalnız görüntü, ses ayrı');
