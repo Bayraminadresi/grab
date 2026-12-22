@@ -1,0 +1,2 @@
+* Fixed: on sites that mark files with a weak ETag, a download could stop with "file changed" although nothing had changed.
+* When a file really changed on the server, Grab now starts it again at once instead of retrying for up to half a minute.

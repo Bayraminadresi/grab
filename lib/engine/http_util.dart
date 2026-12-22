@@ -70,6 +70,15 @@ void applyHeaders(HttpClientRequest req, Map<String, String> headers) {
   req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
 }
 
+/// What to send as `If-Range`. A weak ETag (`W/"..."`) is not allowed there
+/// (RFC 9110 13.1.5): servers answer it with the whole file, as if it changed.
+String? rangeValidator(String? etag, String? lastModified) =>
+    etag != null && !etag.startsWith('W/') ? etag : lastModified;
+
+/// The same version of a file, whether the tags are weak or not.
+bool sameEtag(String a, String b) =>
+    a.replaceFirst('W/', '') == b.replaceFirst('W/', '');
+
 /// Ask the server about a file without downloading it.
 ///
 /// Uses GET with `Range: bytes=0-0` rather than HEAD: many servers answer HEAD

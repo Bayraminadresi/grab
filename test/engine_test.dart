@@ -19,6 +19,7 @@ class TestServer {
     List.generate(5 * 1024 * 1024 + 123, (i) => (i * 31 + (i >> 9)) & 0xff),
   );
   String etag = '"v1"';
+  String? lastModified;
   int rangeRequests = 0;
 
   /// Bytes of /file.bin and /slow.bin sent, and HLS pieces asked for.
@@ -78,7 +79,9 @@ class TestServer {
     final ifRange = req.headers.value('if-range');
     var start = 0, end = data.length - 1;
     var partial = false;
-    if (ranges && range != null && (ifRange == null || ifRange == etag)) {
+    if (ranges && range != null && (ifRange == null ||
+            (ifRange == etag && !etag.startsWith('W/')) ||
+            ifRange == lastModified)) {
       final m = RegExp(r'bytes=(\d+)-(\d*)').firstMatch(range)!;
       start = int.parse(m.group(1)!);
       if (m.group(2)!.isNotEmpty) end = min(int.parse(m.group(2)!), data.length - 1);
@@ -86,6 +89,7 @@ class TestServer {
       rangeRequests++;
     }
     res.headers.set('etag', etag);
+    if (lastModified != null) res.headers.set('last-modified', lastModified!);
     res.headers.contentType = ContentType('application', 'octet-stream');
     if (ranges) res.headers.set('accept-ranges', 'bytes');
     if (partial) {
@@ -186,7 +190,16 @@ void main() {
   tearDown(() async {
     client.close(force: true);
     await srv.server.close(force: true);
-    await tmp.delete(recursive: true);
+    // The manager may still be saving its state; Windows refuses to delete an open file.
+    for (var i = 0; ; i++) {
+      try {
+        await tmp.delete(recursive: true);
+        break;
+      } on FileSystemException {
+        if (i == 20) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
   });
 
   DownloadTask taskFor(String url, ProbeResult info) => DownloadTask(
@@ -251,6 +264,47 @@ void main() {
     expect(await d.run(), isTrue);
     expect(t.segments.length, greaterThan(1));
     expect(sha(File(t.partPath).readAsBytesSync()), sha(srv.data));
+  });
+
+  Future<void> ended(DownloadTask t) async {
+    while (t.status != TaskStatus.completed && t.status != TaskStatus.failed) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  for (final modified in [null, 'Tue, 01 Dec 2026 10:00:00 GMT']) {
+    test('weak ETag, Last-Modified $modified: downloads in parts', () async {
+      srv
+        ..etag = 'W/"v1"'
+        ..lastModified = modified;
+      final m = DownloadManager(
+        stateFile: File('${tmp.path}/weak.json'),
+        workRoot: Directory('${tmp.path}/weak'),
+      );
+      addTearDown(m.dispose);
+      final url = '${srv.base}/file.bin';
+      final t = m.addFile(url: url, info: await probe(m.client, url, const {}), dir: tmp.path);
+      await ended(t);
+      expect(t.status, TaskStatus.completed, reason: '${t.error}');
+      expect(srv.rangeRequests, greaterThan(2));
+      expect(await File(t.path).readAsBytes(), srv.data);
+    });
+  }
+
+  test('weak ETag: a changed file is noticed, not mixed with the old one', () async {
+    srv.etag = 'W/"v1"';
+    final m = DownloadManager(
+      stateFile: File('${tmp.path}/weak.json'),
+      workRoot: Directory('${tmp.path}/weak'),
+    );
+    addTearDown(m.dispose);
+    final url = '${srv.base}/file.bin';
+    final info = await probe(m.client, url, const {});
+    srv.etag = 'W/"v2"';
+    final t = m.addFile(url: url, info: info, dir: tmp.path);
+    await ended(t);
+    expect(t.status, TaskStatus.completed, reason: '${t.error}');
+    expect(t.etag, 'W/"v2"');
   });
 
   test('server without ranges uses one connection', () async {

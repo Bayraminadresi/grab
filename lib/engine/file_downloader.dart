@@ -41,12 +41,21 @@ class FileDownloader {
   final int minSplitBytes;
 
   bool _cancelled = false;
+
+  /// Completed when every connection must stop: [cancel], or one part failed
+  /// for good. Ends the waits between retries too.
+  final Completer<void> _stop = Completer<void>();
   final Set<Segment> _busy = {};
   final Set<HttpClientRequest> _requests = {};
 
   /// Stop every connection. [run] then returns without finishing.
   void cancel() {
     _cancelled = true;
+    _stopAll();
+  }
+
+  void _stopAll() {
+    if (!_stop.isCompleted) _stop.complete();
     for (final r in _requests.toList()) {
       r.abort();
     }
@@ -96,9 +105,7 @@ class FileDownloader {
         failure ??= e;
         failureStack ??= st;
         // One part failed for good: stop the others too.
-        for (final r in _requests.toList()) {
-          r.abort();
-        }
+        _stopAll();
       }
     }
 
@@ -156,42 +163,59 @@ class FileDownloader {
 
   Future<void> _downloadSegment(Segment seg, File part) async {
     var attempt = 0;
-    while (!_cancelled && !seg.finished) {
+    while (!_stop.isCompleted && !seg.finished) {
       try {
         final complete = await _fetch(seg, part);
         if (complete) return;
         attempt = 0; // made progress; the connection just dropped
       } on HttpStatusError catch (e) {
-        if (_cancelled) return;
+        if (_stop.isCompleted) return;
         if (!e.retryable || ++attempt > maxRetries) rethrow;
         await _backoff(attempt);
       } on RestartNeeded {
         rethrow;
       } catch (e) {
-        if (_cancelled) return;
+        if (_stop.isCompleted) return;
         if (++attempt > maxRetries) rethrow;
         await _backoff(attempt);
       }
     }
   }
 
-  Future<void> _backoff(int attempt) => Future<void>.delayed(
+  Future<void> _backoff(int attempt) => _stop.future.timeout(
     Duration(milliseconds: min(15000, 500 * (1 << (attempt - 1)))),
+    onTimeout: () {},
   );
+
+  /// Without If-Range the server cannot tell us that the file changed, so
+  /// compare the ETag and the total size of the answer ourselves.
+  bool _changedOnServer(HttpClientResponse res) {
+    final etag = res.headers.value(HttpHeaders.etagHeader);
+    if (task.etag != null && etag != null && !sameEtag(task.etag!, etag)) return true;
+    final range = res.headers.value(HttpHeaders.contentRangeHeader);
+    final m = range == null ? null : RegExp(r'/(\d+)\s*$').firstMatch(range);
+    return m != null && task.total > 0 && int.parse(m.group(1)!) != task.total;
+  }
 
   /// One HTTP request for the rest of [seg]. Returns true when the range is
   /// complete, false when the connection ended early (caller retries).
   Future<bool> _fetch(Segment seg, File part) async {
     final req = await client.getUrl(Uri.parse(task.url));
+    if (_stop.isCompleted) {
+      req.done.ignore();
+      req.abort();
+      return false;
+    }
     _requests.add(req);
     RandomAccessFile? raf;
+    String? validator;
     try {
       applyHeaders(req, task.headers);
       if (task.resumable) {
         final endStr = seg.end >= 0 ? '${seg.end}' : '';
         req.headers.set(HttpHeaders.rangeHeader, 'bytes=${seg.pos}-$endStr');
         // "Send the range only if the file is still the same one."
-        final validator = task.etag ?? task.lastModified;
+        validator = rangeValidator(task.etag, task.lastModified);
         if (validator != null) req.headers.set('If-Range', validator);
       }
       final res = await req.close().timeout(const Duration(seconds: 30));
@@ -203,6 +227,10 @@ class FileDownloader {
       if (task.resumable && res.statusCode != 206) {
         // A full 200 answer to a range request: the file changed, or the
         // server no longer allows ranges.
+        unawaited(res.drain<void>().catchError((_) {}));
+        throw RestartNeeded();
+      }
+      if (task.resumable && validator == null && _changedOnServer(res)) {
         unawaited(res.drain<void>().catchError((_) {}));
         throw RestartNeeded();
       }
