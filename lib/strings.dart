@@ -9,7 +9,7 @@ class S {
   static String _t(String en, String tr) => lang == AppLang.tr ? tr : en;
 
   static const String appName = 'Grab';
-  static const String appVersion = '1.2.5';
+  static const String appVersion = '1.2.6';
   static const String license = 'MIT';
   static const String githubUrl = 'https://github.com/Bayraminadresi/grab';
 

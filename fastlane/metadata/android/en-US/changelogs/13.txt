@@ -1,0 +1,1 @@
+* Privacy: the download list and settings are no longer included in cloud backups or phone-to-phone transfers. The list can hold site cookies.
